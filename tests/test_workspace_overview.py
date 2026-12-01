@@ -402,6 +402,19 @@ def test_renamed_checkout_does_not_link_its_base_branch(base_branch):
     assert wso.candidates(item, BASE, "fork") == [("head", "fork:review-pr-9")]
 
 
+@pytest.mark.parametrize("head_branch", ["main", "dev", "release_26.2", "25.0"])
+def test_renamed_checkout_links_contributor_fork_base_named_branch(head_branch):
+    # A contributor may open a pull request from their fork's own release branch.
+    item = {
+        "path": "/w/review-pr-9",
+        "branch": "review-pr-9",
+        "upstream": ["Contributor/repo", head_branch],
+    }
+    assert wso.candidates(item, BASE, "fork")[0] == ("head", f"Contributor:{head_branch}")
+    origin = {**item, "upstream": ["Fork/repo", head_branch]}
+    assert wso.candidates(origin, BASE, "fork") == [("head", "fork:review-pr-9")]
+
+
 def test_renamed_checkout_links_release_prefixed_topic_branch():
     item = {
         "path": "/w/review-pr-9",
@@ -414,11 +427,18 @@ def test_renamed_checkout_links_release_prefixed_topic_branch():
     )
 
 
-@pytest.mark.parametrize("head_repo", [BASE, "contributor/repo"])
-def test_review_checkout_links_renamed_tracking_branch_after_cached_miss(site, head_repo):
+DEPENDABOT = "dependabot/npm_and_yarn/client/markdown-it-14.3.3"
+
+
+@pytest.mark.parametrize(
+    "head_repo,head_branch",
+    [(BASE, DEPENDABOT), ("contributor/repo", DEPENDABOT), ("contributor/repo", "release_26.2")],
+)
+def test_review_checkout_links_renamed_tracking_branch_after_cached_miss(
+    site, head_repo, head_branch
+):
     plugin, fake, _, worktrees, _, git = site
     branch = "review-pr-9"
-    head_branch = "dependabot/npm_and_yarn/client/markdown-it-14.3.3"
     git("worktree", "add", "-b", branch, str(worktrees / branch))
     # A previous scan missed the link by looking up the local name in origin.
     assert rows(plugin)[branch]["links"] == []
