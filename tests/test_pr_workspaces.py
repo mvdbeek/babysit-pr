@@ -203,6 +203,23 @@ def test_scan_resolves_worktrees_per_clone_and_skips_detached_and_prunable(local
     assert pw.checkout(tracked) == item
 
 
+def test_a_detached_clone_keeps_itself_and_its_worktrees_in_the_scan(local):
+    manager, _, git, _, _ = local
+    clone = (manager.src / "repo").resolve()
+    tracked = make_checkout(local, name="tracked")
+    git("worktree", "add", "--detach", str(manager.src / "worktrees" / "detached"))
+    git("checkout", "-q", "--detach")
+    inventory = manager.scan()
+    by_path = {item["path"]: item for item in inventory["checkouts"]}
+    # A detached worktree still matches nothing and stays out; the clone's own
+    # checkout is listed without a branch, so the clone and its worktrees are kept.
+    assert set(by_path) == {str(clone), str(tracked.resolve())}
+    assert by_path[str(clone)]["branch"] is None
+    assert by_path[str(clone)]["remotes"] == ["base/repo"]
+    assert [c["path"] for c in inventory["clones"]] == [str(clone)]
+    assert pw.checkout(clone) == by_path[str(clone)]
+
+
 def test_fork_branch_is_only_a_suggestion_without_provenance(local):
     manager, pr, git, _, _ = local
     path = make_checkout(local)

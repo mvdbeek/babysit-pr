@@ -198,7 +198,9 @@ def clone_worktrees(git, root, wanted=None, config=None, broken=None):
 
     Three Git calls per clone replace five per worktree: the shared config supplies
     remotes and branch upstreams, ``worktree list`` supplies every path, head and
-    branch. Bare, detached and prunable entries are skipped, as ``checkout`` skips them.
+    branch. Bare and prunable entries are skipped, and so are detached worktrees: every
+    match is by branch, so none could match. The clone's own checkout is kept when
+    detached, with branch None, so that it and all its worktrees stay listed.
     ``wanted`` of None accepts every clone, for callers that inventory all of them.
     Registered worktrees that are no checkout any more are added to the list ``broken``
     when one is given, each with its path, branch, common directory and why.
@@ -236,9 +238,9 @@ def clone_worktrees(git, root, wanted=None, config=None, broken=None):
                 }
             )
             continue
-        if not branch.startswith("refs/heads/") or not path.is_dir():
+        if not path.is_dir() or not (branch.startswith("refs/heads/") or path == root):
             continue
-        branch = branch.removeprefix("refs/heads/")
+        branch = branch.removeprefix("refs/heads/") or None
         items.append(provenance(path, common, branch, fields.get("HEAD", ""), config, remotes))
     main = next((item for item in items if item["path"] == str(root)), None)
     if main and broken is not None:
@@ -2443,9 +2445,9 @@ def _host_placement_state(src):
         path = Path(root, name).resolve()
         config = repo_config(host_git, path)
         # Listed as a launch would accept it, whatever its own checkout is on; a detached
-        # or mid-rebase main checkout only hides the worktrees.
+        # (or mid-rebase) main checkout is left out of its worktrees.
         found = clone_worktrees(host_git, path, config=config)
-        items = found[1] if found else []
+        items = [item for item in found[1] if item["branch"]] if found else []
         return {
             "name": name,
             "remotes": sorted(set(remote_slugs(config).values())),
@@ -5114,7 +5116,11 @@ def validate_inventory(value):
         for item in clone["items"]:
             _expect(isinstance(item, dict), "item")
             _expect(_absolute(item.get("path")) and _absolute(item.get("common")), "item path")
-            _expect(_text(item.get("branch")), "branch")
+            # Only the clone's own checkout may be detached.
+            _expect(
+                _text(item.get("branch")) or (item.get("branch") is None and item == clone["main"]),
+                "branch",
+            )
             _expect(_text(item.get("sha")), "sha")
             remotes = item.get("remotes")
             _expect(isinstance(remotes, list) and all(map(_text, remotes)), "remotes")

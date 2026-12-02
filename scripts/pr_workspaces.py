@@ -279,7 +279,11 @@ provenance = remote_probe.provenance
 
 
 def checkout(path):
-    """Resolve provenance from Git, never from a workspace label or directory name."""
+    """Resolve provenance from Git, never from a workspace label or directory name.
+
+    A detached checkout has branch None: it matches nothing, but a detached clone still
+    holds its remotes and can take new worktrees.
+    """
     path = Path(path).resolve()
     try:
         root = Path(git(path, "rev-parse", "--show-toplevel")).resolve()
@@ -288,7 +292,10 @@ def checkout(path):
         common = Path(
             git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
         ).resolve()
-        branch = git(path, "symbolic-ref", "--quiet", "--short", "HEAD")
+        try:
+            branch = git(path, "symbolic-ref", "--quiet", "--short", "HEAD")
+        except ValueError:
+            branch = None
         sha = git(path, "rev-parse", "HEAD")
         config = repo_config(path)
         return provenance(path, common, branch, sha, config, remote_slugs(config))

@@ -349,6 +349,21 @@ def test_new_task_can_also_work_in_other_clones(local, monkeypatch):  # noqa: F8
     assert f"you can write and commit there:\n- {also.resolve()}" in agent["task"]
 
 
+def test_a_detached_clone_still_takes_new_tasks(local):  # noqa: F811
+    manager, _, git, _, _ = local
+    clone = manager.src / "repo"
+    other = other_clone(manager, git)
+    # As when its branch is checked out in a release worktree: a clone that holds no
+    # branch still has the remotes a launch checks, and wt branches from the base.
+    git("checkout", "-q", "--detach", cwd=clone)
+    git("checkout", "-q", "--detach", cwd=other)
+    value = manager.new_task(request(manager, name="detached", also=[str(other)]))
+    op = finish(manager, value["operation"]["pr"])
+    assert op["status"] == "complete", op
+    assert git("symbolic-ref", "--short", "HEAD", cwd=op["path"]) == "detached"
+    assert op["also_paths"] == [str(manager.src / "worktrees/other/detached")]
+
+
 def test_new_task_names_a_base_for_another_clone(local):  # noqa: F811
     manager, _, git, _, _ = local
     calls = helper_calls(manager)
