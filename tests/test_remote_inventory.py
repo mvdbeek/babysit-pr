@@ -523,6 +523,28 @@ def test_malformed_probe_answers_are_rejected(change):
         remote_probe.validate_inventory(value)
 
 
+def test_a_detached_clone_keeps_its_worktrees_in_a_probe_answer(fleet):
+    clone = fleet["local"].parent.parent / "repo"
+    git("checkout", "-q", "--detach", cwd=clone)
+    found = remote_probe.inventory(
+        remote_probe.host_git,
+        remote_probe.host_session_files,
+        remote_probe.host_cwd,
+        str(clone.parent),
+        [],
+        [],
+        [],
+    )
+    found = remote_probe.validate_inventory(json.loads(json.dumps(found)))
+    [entry] = found["clones"]
+    assert entry["main"]["branch"] is None
+    assert [item["branch"] for item in entry["items"]] == [None, "local-work"]
+    # Only the clone's own checkout may come without a branch.
+    entry["items"][1]["branch"] = None
+    with pytest.raises(ValueError, match="Malformed probe answer"):
+        remote_probe.validate_inventory(found)
+
+
 @pytest.mark.parametrize(
     "returncode,stdout,message",
     [
