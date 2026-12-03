@@ -1403,6 +1403,22 @@ fails with the reason instead of starting without them (a launch you start yours
 ahead with a warning). Skills the sync did not install are left alone, and a skill
 edited in place reaches workers only once it is in the chezmoi source (`chezmoi re-add`). See Skills on workers in `references/supervisor.md`.
 
+Your agent instructions and small helpers are kept the same way. A worker's copies
+differ from this machine's (they leave out Mac-only tooling), so they live in the chezmoi
+source at the target `~/.config/babysit-pr/worker-home/`, laid out as the worker's home:
+`.claude/CLAUDE.md`, `.codex/AGENTS.md` and `.local/bin/<name>`. List the ones a worker
+gets in its `"home_files"` in `machines.json`, for example
+`[".claude/CLAUDE.md", ".codex/AGENTS.md", ".local/bin/artefact-share"]`; no other paths
+are accepted. At the same moments as skills, the dashboard installs what differs:
+`CLAUDE.md` into `~/.claude` and every `~/.claude/accounts/<name>`, `AGENTS.md` into
+Codex's home, helpers into `~/.local/bin`. A file of the same name you made or edited
+by hand there is replaced, after its content is kept under
+`~/.local/state/babysit-pr/home-files-saved/` there; a link or a folder in its place is
+left alone and reported. Helper names that would shadow a tool (`git`, `bash`, `claude`
+and others) are refused. A launch whose own
+instructions or a helper cannot be synced follows the skills' rule. See Home files on
+workers in `references/supervisor.md`.
+
 **Run outside Safehouse (can write anywhere)**, off by default, is for jobs that
 orchestrate work in other repositories, for example by making worktrees in other
 clones with `wt`, which Safehouse blocks because it grants writes to the job's own

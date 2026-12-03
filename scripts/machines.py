@@ -42,6 +42,17 @@ SKILL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 # case (macOS's file system does not tell them apart).
 RESERVED_SKILLS = {"synced", "babysit-pr"}
 MAX_SKILLS = 64
+# A file below a worker's home kept the same as in this user's chezmoi source (home_sync):
+# only these, as the worker checks again for itself.
+HOME_FILE = re.compile(
+    r"\.claude/CLAUDE\.md|\.codex/AGENTS\.md|\.local/bin/[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
+)
+MAX_HOME_FILES = 64
+# Helpers that would shadow a tool agents or babysit run, in any case.
+RESERVED_HELPERS = frozenset(
+    "claude codex git gh bash sh zsh fish env sudo ssh python python3 node npm npx uv uvx "
+    "bwrap docker herdr herdr-core hc babysit-bwrap".split()
+)
 OSES = {"darwin", "linux"}
 FIELDS = {
     "id",
@@ -59,6 +70,7 @@ FIELDS = {
     "tailnet_ip",
     "auto",
     "skills",
+    "home_files",
 }
 REQUIRED = {"id", "label", "ssh", "os"}
 TERMINALS = ("herdr", "hc")
@@ -90,6 +102,8 @@ class Machine(NamedTuple):
     auto: bool = False
     # This machine's personal skills kept in sync there; None leaves its skills alone.
     skills: tuple[str, ...] | None = None
+    # Its instructions and helpers kept the same as this user's; None leaves them alone.
+    home_files: tuple[str, ...] | None = None
 
 
 class RemotePath(str):
@@ -174,6 +188,7 @@ def _machine(raw):
         tailnet_ip=raw.get("tailnet_ip"),
         auto=raw.get("auto", False),
         skills=raw.get("skills"),
+        home_files=raw.get("home_files"),
     )
     name = machine.id if isinstance(machine.id, str) else "?"
     checks = [
@@ -249,6 +264,7 @@ def _machine(raw):
     for ok, field in checks:
         if not ok:
             raise ValueError(f"Invalid {field} for machine {name}")
+    _home_files(machine.home_files, name)
     addresses = machine.tailnet_ip
     if isinstance(addresses, str):
         addresses = [addresses]
@@ -256,7 +272,35 @@ def _machine(raw):
         labels=tuple(machine.labels),
         tailnet_ip=None if addresses is None else tuple(addresses),
         skills=None if machine.skills is None else tuple(machine.skills),
+        home_files=None if machine.home_files is None else tuple(machine.home_files),
     )
+
+
+def _home_files(value, name):
+    """Refuse ``home_files`` naming anything but the files the sync may write."""
+    if value is None:
+        return
+    if not isinstance(value, list) or len(value) > MAX_HOME_FILES:
+        raise ValueError(
+            f"Invalid home_files for machine {name}: a list of at most {MAX_HOME_FILES} paths"
+        )
+    seen = set()
+    for path in value:
+        if not isinstance(path, str) or not HOME_FILE.fullmatch(path):
+            raise ValueError(
+                f"Invalid home_files entry {str(path)[:80]!r} for machine {name}: only "
+                ".claude/CLAUDE.md, .codex/AGENTS.md and .local/bin/<name> are synced"
+            )
+        helper = path.removeprefix(".local/bin/")
+        if helper != path and helper.casefold() in RESERVED_HELPERS:
+            raise ValueError(
+                f"Invalid home_files entry {path!r} for machine {name}: the name is reserved, "
+                "as the helper would shadow that tool"
+            )
+        # Twice in any case: macOS's file system does not tell them apart.
+        if path.casefold() in seen:
+            raise ValueError(f"home_files entry {path!r} appears twice for machine {name}")
+        seen.add(path.casefold())
 
 
 def _repos(raw, ids):

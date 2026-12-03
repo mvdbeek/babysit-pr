@@ -38,6 +38,7 @@ import claude_accounts
 import cron_agents
 import exit_watch
 import herdr_handoff
+import home_sync
 import host_credentials
 import machines
 import remote_probe
@@ -2229,6 +2230,11 @@ def resume(
         except ValueError as exc:
             # A person resumes a conversation in view: warned, it goes ahead.
             skills_warning = f"{exc}; the session resumed with the skills it had."
+        try:
+            home_sync.ensure(home, machine, chosen["agent"], chosen.get("claude_account"))
+        except ValueError as exc:
+            said = f"{exc}; the session resumed with the files it had."
+            skills_warning = " ".join(filter(None, [skills_warning, said]))
         found = remote_resume(home, machine, root, chosen)
         root = found["path"]
     real = os.path.realpath(root) if machine is None else root

@@ -28,6 +28,7 @@ import tarfile
 import threading
 import time
 import uuid
+from typing import NamedTuple
 
 import machines
 import owned_process
@@ -53,20 +54,20 @@ STAGE_KEEP = 3600
 
 _lock = threading.Lock()
 _bundles: dict[tuple, tuple[float, bytes, str]] = {}
-_syncing: dict[str, threading.Lock] = {}
-# The last sync's outcome per worker id, for the machine listing.
-_results: dict[str, dict] = {}
+_syncing: dict[tuple[str, str], threading.Lock] = {}
+# The last sync's outcome per kind and worker id, for the machine listing.
+_results: dict[tuple[str, str], dict] = {}
 
 
 class NotManaged(ValueError):
     """chezmoi's source has no such target."""
 
 
-def _home():
+def user_home():
     return HOME or pwd.getpwuid(os.getuid()).pw_dir
 
 
-def _chezmoi(state):
+def chezmoi_command(state):
     """chezmoi's command line up to its targets, pinned to this user's source.
 
     ``~/.config/chezmoi`` is left out: its config could name another source or add
@@ -90,7 +91,7 @@ def _chezmoi(state):
         CHEZMOI,
         f"--config={config}",
         "--config-format=toml",
-        f"--source={posixpath.join(_home(), '.local/share/chezmoi')}",
+        f"--source={posixpath.join(user_home(), '.local/share/chezmoi')}",
         f"--persistent-state={os.path.join(folder, 'chezmoistate.boltdb')}",
         f"--cache={os.path.join(folder, 'cache')}",
         "archive",
@@ -102,9 +103,9 @@ def _chezmoi(state):
     ]
 
 
-def _archive(command, target):
-    """``chezmoi archive`` of one target (``command`` from ``_chezmoi``), as tar members
-    with their contents.
+def render(command, target):
+    """``chezmoi archive`` of one target (``command`` from ``chezmoi_command``), as tar
+    members with their contents.
 
     chezmoi runs by absolute path, with stdin closed, a fixed environment (this user's
     home and the system PATH, nothing from the dashboard's), no TTY, no pager, externals
@@ -112,7 +113,7 @@ def _archive(command, target):
     does the sync.
     """
     argv = [*command, target]
-    environment = {"HOME": _home(), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"}
+    environment = {"HOME": user_home(), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"}
     try:
         done = owned_process.run(
             argv,
@@ -150,11 +151,11 @@ def _archive(command, target):
 
 def _read_skill(command, name):
     """Skill ``name`` from the chezmoi source as tar entries; ValueError naming why not."""
-    home = _home()
+    home = user_home()
     for folder in TARGETS:
         target = posixpath.join(home, folder, name)
         try:
-            return _rendered(command, name, target, _archive(command, target), MAX_LINKS)
+            return _rendered(command, name, target, render(command, target), MAX_LINKS)
         except NotManaged:
             continue
     raise ValueError(
@@ -166,7 +167,7 @@ def _read_skill(command, name):
 def _rendered(command, name, target, members, links):
     """Skill ``name`` from chezmoi's archive of ``target``: its folders and regular files,
     a link to another skill target followed through chezmoi again; ValueError otherwise."""
-    home = _home()
+    home = user_home()
     prefix = posixpath.relpath(target, home)
     shown = f"~/{prefix}"
     if len(members) == 1 and members[0][0].name == prefix and members[0][0].issym():
@@ -177,7 +178,7 @@ def _rendered(command, name, target, members, links):
                 f"{shown} links to {link}, which is not a skill in your chezmoi source"
             )
         try:
-            return _rendered(command, name, path, _archive(command, path), links - 1)
+            return _rendered(command, name, path, render(command, path), links - 1)
         except NotManaged:
             raise ValueError(
                 f"{shown} links to {link}, which is not in your chezmoi source"
@@ -220,7 +221,7 @@ def pack(names, state):
     Entries are sorted (each folder before its contents), owned by nobody, dated 1970
     and keep only the executable bit, so the same skills always give the same bytes.
     """
-    command = _chezmoi(state)
+    command = chezmoi_command(state)
     entries = []
     for name in sorted(names):
         entries += _read_skill(command, name)
@@ -229,6 +230,17 @@ def pack(names, state):
         raise ValueError(f"The skills hold more than {remote_probe.MAX_SKILL_ENTRIES} entries")
     if sum(len(data) for *_, data in entries) > remote_probe.MAX_SKILL_BYTES:
         raise ValueError(f"The skills exceed {remote_probe.MAX_SKILL_BYTES} bytes")
+    data = deterministic_tar(entries)
+    # Refused here exactly as the worker would refuse it (a control character in a name).
+    remote_probe.skill_entries(data)
+    if len(data) > remote_probe.MAX_SKILL_BUNDLE:
+        raise ValueError(f"The skill bundle exceeds {remote_probe.MAX_SKILL_BUNDLE} bytes")
+    return data, hashlib.sha256(data).hexdigest()
+
+
+def deterministic_tar(entries):
+    """A tar of ``(path, is_dir, executable, data)`` entries, in their order, owned by
+    nobody, dated 1970 and keeping only the executable bit."""
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as archive:
         for path, is_dir, executable, data in entries:
@@ -242,22 +254,22 @@ def pack(names, state):
             else:
                 info.size, info.mode = len(data), 0o755 if executable else 0o644
                 archive.addfile(info, io.BytesIO(data))
-    data = buffer.getvalue()
-    # Refused here exactly as the worker would refuse it (a control character in a name).
-    remote_probe.skill_entries(data)
-    if len(data) > remote_probe.MAX_SKILL_BUNDLE:
-        raise ValueError(f"The skill bundle exceeds {remote_probe.MAX_SKILL_BUNDLE} bytes")
-    return data, hashlib.sha256(data).hexdigest()
+    return buffer.getvalue()
 
 
 def bundle(names, state, now=time.monotonic):
     """``pack(names, state)``, reused for ``CACHE_SECONDS``."""
-    key = (CHEZMOI, _home(), tuple(sorted(names)))
+    key = (CHEZMOI, user_home(), tuple(sorted(names)))
+    return cached(key, lambda: pack(names, state), now)
+
+
+def cached(key, make, now=time.monotonic):
+    """``make()``'s bundle and digest, reused under ``key`` for ``CACHE_SECONDS``."""
     with _lock:
-        cached = _bundles.get(key)
-        if cached and now() - cached[0] < CACHE_SECONDS:
-            return cached[1], cached[2]
-    data, digest = pack(names, state)
+        found = _bundles.get(key)
+        if found and now() - found[0] < CACHE_SECONDS:
+            return found[1], found[2]
+    data, digest = make()
     with _lock:
         _bundles[key] = (now(), data, digest)
     return data, digest
@@ -270,13 +282,29 @@ def root_key(agent, account=None):
     return "claude" if account in (None, "", "default") else f"claude:{account}"
 
 
-def _probe(home, m, op, timeout, **args):
+def probe(home, m, op, timeout, **args):
     try:
         return remote_probe.call(home, m, op, timeout, **args)
     except subprocess.TimeoutExpired as exc:
         raise ValueError(f"{m.label} did not answer within {timeout} seconds") from exc
     except OSError as exc:
         raise ValueError(f"{m.label} could not be reached: {exc}") from exc
+
+
+class Kind(NamedTuple):
+    """A kind of files a worker keeps the same as this machine's: what messages call
+    it, its probe ops, the field of their answer that has each place's state, the prefix
+    of its staged bundles, and why a launch's own place is not in that answer."""
+
+    noun: str
+    status_op: str
+    install_op: str
+    field: str
+    prefix: str
+    nowhere: str
+
+
+SKILLS = Kind("skills", "skills_status", "skills_install", "roots", "", "no skills folder")
 
 
 def ensure(home, m, agent=None, account=None):
@@ -289,40 +317,49 @@ def ensure(home, m, agent=None, account=None):
     """
     if m is None or m.skills is None:
         return None
-    own = None if agent is None else root_key(agent, account)
+    own = [] if agent is None else [root_key(agent, account)]
+    return sync(home, m, SKILLS, lambda: bundle(m.skills, home), own)
+
+
+def sync(home, m, kind, make, own):
+    """Bring worker ``m``'s ``kind`` to the bundle ``make()`` packs; the worker's answer.
+
+    Its status op is asked first; only a differing bundle or a stale place stages the
+    bundle and installs it. ValueError, naming the worker, when that fails or leaves a
+    place in ``own`` (the answer's keys a launch reads) without the bundle.
+    """
     with _lock:
-        syncing = _syncing.setdefault(m.id, threading.Lock())
+        syncing = _syncing.setdefault((kind.noun, m.id), threading.Lock())
     with syncing:
         try:
-            data, digest = bundle(m.skills, home)
-            state = _probe(home, m, "skills_status", STATUS_TIMEOUT)
-            # A folder that cannot be opened or made is not helped by installing again.
+            data, digest = make()
+            state = probe(home, m, kind.status_op, STATUS_TIMEOUT)
+            # A place that cannot be opened or made is not helped by installing again.
             if state["bundle"] != digest or state["stale"]:
                 staged = machines.put_file(
                     home,
                     m,
                     machines.remote_path(STAGE),
-                    f"{digest[:16]}-{uuid.uuid4().hex[:8]}.tar",
+                    f"{kind.prefix}{digest[:16]}-{uuid.uuid4().hex[:8]}.tar",
                     data,
                     keep=STAGE_KEEP,
                     timeout=STAGE_TIMEOUT,
                 )
-                state = _probe(
-                    home, m, "skills_install", INSTALL_TIMEOUT, path=staged, sha256=digest
-                )
+                state = probe(home, m, kind.install_op, INSTALL_TIMEOUT, path=staged, sha256=digest)
             if state["bundle"] != digest:
                 raise ValueError("the bundle did not install")
-            if own is not None and own not in state["roots"]:
-                raise ValueError(f"it has no skills folder for {own}")
-            if own is not None and state["roots"][own]:
-                raise ValueError(state["roots"][own])
+            for key in own:
+                if key not in state[kind.field]:
+                    raise ValueError(f"it has {kind.nowhere} for {key}")
+                if state[kind.field][key]:
+                    raise ValueError(state[kind.field][key])
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
-            error = f"Cannot sync skills to {m.label}: {exc}"
+            error = f"Cannot sync {kind.noun} to {m.label}: {exc}"
             with _lock:
-                _results[m.id] = {"error": error, "checked_at": time.time()}
+                _results[(kind.noun, m.id)] = {"error": error, "checked_at": time.time()}
             raise ValueError(error) from exc
         with _lock:
-            _results[m.id] = {**state, "error": None, "checked_at": time.time()}
+            _results[(kind.noun, m.id)] = {**state, "error": None, "checked_at": time.time()}
         return state
 
 
@@ -336,10 +373,16 @@ def status(m, home):
     """
     if m.skills is None:
         return None
+    return shown(m, SKILLS, lambda: bundle(m.skills, home))
+
+
+def shown(m, kind, make):
+    """Worker ``m``'s ``kind`` as its last sync left it, against the bundle ``make()``
+    packs now, as ``status`` describes it."""
     with _lock:
-        last = dict(_results.get(m.id) or {})
-    problems = {key: said for key, said in (last.get("roots") or {}).items() if said}
-    shown = {
+        last = dict(_results.get((kind.noun, m.id)) or {})
+    problems = {key: said for key, said in (last.get(kind.field) or {}).items() if said}
+    found = {
         "state": "unknown",
         "error": last.get("error"),
         "problems": problems,
@@ -347,12 +390,12 @@ def status(m, home):
         "checked_at": last.get("checked_at"),
     }
     try:
-        _, digest = bundle(m.skills, home)
+        _, digest = make()
     except (OSError, ValueError) as exc:
-        return {**shown, "state": "error", "error": f"Cannot pack skills here: {exc}"}
+        return {**found, "state": "error", "error": f"Cannot pack {kind.noun} here: {exc}"}
     if last.get("error"):
-        shown["state"] = "error"
+        found["state"] = "error"
     elif last:
         current = last.get("bundle") == digest
-        shown["state"] = "out_of_date" if not current else "partial" if problems else "in_sync"
-    return shown
+        found["state"] = "out_of_date" if not current else "partial" if problems else "in_sync"
+    return found

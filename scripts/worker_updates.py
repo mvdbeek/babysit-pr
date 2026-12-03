@@ -6,7 +6,7 @@ this machine's commit, over the worker's ssh, as references/worker-setup.md runs
 hand. It is offered only for the deployed copy that script manages, on Linux; the
 worker's commit is read back afterwards, so a checkout the script left alone (local
 changes) is reported rather than taken as updated. A deployed update also syncs the
-worker's skills (``skill_sync``).
+worker's skills and home files (``skill_sync``, ``home_sync``).
 """
 
 import contextlib
@@ -15,6 +15,7 @@ import threading
 import time
 from pathlib import Path
 
+import home_sync
 import machines
 import remote_probe
 import skill_sync
@@ -97,10 +98,13 @@ class WorkerUpdates:
             ok = deployed == sha
             error = None if ok else (output[-ERROR_CHARS:] or f"{m.label} still runs {deployed}")
             if ok:
-                # Its skills too, so a launch right after finds them current; a failure is
-                # the machine listing's to show, and the next launch tries again.
+                # Its skills and home files too, so a launch right after finds them
+                # current; a failure is the machine listing's to show, and the next launch
+                # tries again.
                 with contextlib.suppress(ValueError):
                     skill_sync.ensure(self.home, m)
+                with contextlib.suppress(ValueError):
+                    home_sync.ensure(self.home, m)
         except subprocess.TimeoutExpired:
             ok, error = False, f"{m.label} did not finish within {DEPLOY_TIMEOUT} seconds"
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:

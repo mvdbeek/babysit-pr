@@ -29,6 +29,7 @@ import time
 import uuid
 from pathlib import Path
 
+import home_sync
 import machines
 import owned_process
 import remote_probe
@@ -208,12 +209,18 @@ def run(home, job, folder, pr, prompt):
     assert worker is not None
     attempt = folder.name
     check_version(home, worker)
+    account = config_account(job.get("claude_config_dir"))
     try:
-        skill_sync.ensure(home, worker, job["agent"], config_account(job.get("claude_config_dir")))
+        skill_sync.ensure(home, worker, job["agent"], account)
     except ValueError as exc:
         # A repair needs only babysit-pr's own skill, which the deployed copy provides.
         with (folder / "worker.log").open("a") as errors:
             errors.write(f"{exc}; the repair runs with the skills it has\n")
+    try:
+        home_sync.ensure(home, worker, job["agent"], account)
+    except ValueError as exc:
+        with (folder / "worker.log").open("a") as errors:
+            errors.write(f"{exc}; the repair runs with the files it has\n")
     spec = machines.put_file(
         home,
         worker,

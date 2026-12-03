@@ -2454,17 +2454,18 @@ function renderDisks(machines) {
     }),
   );
 }
-// A worker's personal skills as its last sync left them; null when it keeps none in sync.
-function skillsText(skills) {
-  if (!skills) return "";
+// A worker's personal skills or home files as its last sync left them; null when it keeps
+// none in sync.
+function syncText(sync, what) {
+  if (!sync) return "";
   const states = {
-    in_sync: "Skills in sync",
-    partial: "Skills in sync except:",
-    out_of_date: "Skills out of date; the next launch syncs them",
-    unknown: "Skills not checked yet; the next launch syncs them",
+    in_sync: `${what} in sync`,
+    partial: `${what} in sync except:`,
+    out_of_date: `${what} out of date; the next launch syncs them`,
+    unknown: `${what} not checked yet; the next launch syncs them`,
   };
-  const text = skills.state === "error" ? skills.error : states[skills.state];
-  return [text, ...Object.values(skills.problems ?? {}), ...(skills.skipped ?? [])].join("\n");
+  const text = sync.state === "error" ? sync.error : states[sync.state];
+  return [text, ...Object.values(sync.problems ?? {}), ...(sync.skipped ?? [])].join("\n");
 }
 // Health and capacity beside the Workspaces heading.
 function renderMachines() {
@@ -2485,7 +2486,13 @@ function renderMachines() {
               ? "amber"
               : "green";
       const badge = el("span", machineText(entry), `badge ${tone}`.trim());
-      const title = [entry.error, skillsText(entry.skills)].filter(Boolean).join("\n");
+      const title = [
+        entry.error,
+        syncText(entry.skills, "Skills"),
+        syncText(entry.home_files, "Home files"),
+      ]
+        .filter(Boolean)
+        .join("\n");
       if (title) badge.title = title;
       // Each machine's agents are one click away on the Agents tab.
       const link = el("a", undefined, "ws-machine-link");
@@ -4550,7 +4557,8 @@ function updateWorkspaceOperation() {
       : "") +
     (op.machine ? ` · On ${machineName(op.machine)}` : "") +
     (op.started_by ? ` · ${op.started_by}` : "") +
-    (op.skills_warning ? ` · ${op.skills_warning}` : "");
+    (op.skills_warning ? ` · ${op.skills_warning}` : "") +
+    (op.home_files_warning ? ` · ${op.home_files_warning}` : "");
   $("workspace-log").textContent = op.log || "";
   if (op.status === "failed" && op.stale_worker)
     $("workspace-result").replaceChildren(...workerUpdateNotice(op.stale_worker));
