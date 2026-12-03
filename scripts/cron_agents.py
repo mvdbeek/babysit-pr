@@ -32,6 +32,7 @@ from pathlib import Path
 
 import claude_accounts
 import herdr_handoff as handoff
+import home_sync
 import machines
 import placement
 import remote_probe
@@ -432,14 +433,16 @@ def start(job, run_id, home, src):
     A job with a ``machine`` does all of it on that worker, over herdr and ssh, holding
     the worker clone's lock until its agent is typed: cleanup and launches there take it,
     by the clone's real path there, so none removes the checkout before it has an agent.
-    The worker's skills are brought to this machine's first (``skill_sync``).
+    The worker's skills and home files are brought to this machine's first
+    (``skill_sync``, ``home_sync``).
     """
     machine = machines.resolve(home, job["machine"], placing=True) if job.get("machine") else None
     if machine is None:
         return started(job, run_id, home, src, None)
-    # The job's prompt may name a skill, and nobody watches the run: none starts with the
-    # worker's copies stale or missing.
+    # The job's prompt may name a skill or a helper, and nobody watches the run: none
+    # starts with the worker's copies stale or missing.
     skill_sync.ensure(home, machine, job["agent"], job.get("claude_account") or None)
+    home_sync.ensure(home, machine, job["agent"], job.get("claude_account") or None)
     real = probe(home, machine, "realpath", 30, path=job["clone"])["path"]
     with machines.clone_lock(home, machine, real).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)

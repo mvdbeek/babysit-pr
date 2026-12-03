@@ -4430,21 +4430,32 @@ def read_skill_tree(top, shown):
                 raise ValueError(f"{label} is neither a folder nor a regular file")
             if info.st_size > budget["bytes"]:
                 raise ValueError(f"{shown} exceeds {MAX_SKILL_BYTES} bytes")
-            opened = os.open(child, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-            with os.fdopen(opened, "rb") as stream:
-                now = os.fstat(stream.fileno())
-                if not stat.S_ISREG(now.st_mode):
-                    raise ValueError(f"{label} is neither a folder nor a regular file")
-                if now.st_nlink != 1:
-                    raise ValueError(f"{label} has other names (a hard link)")
-                content = stream.read(now.st_size + 1)
-            if len(content) != now.st_size or len(content) > budget["bytes"]:
-                raise ValueError(f"{label} changed while it was read")
+            content, mode = read_regular(fd, child, label, budget["bytes"])
             budget["bytes"] -= len(content)
-            entries.append((path, False, bool(now.st_mode & 0o100), content))
+            entries.append((path, False, bool(mode & 0o100), content))
 
     walk(top, "", 2)
     return entries
+
+
+def read_regular(fd, name, label, limit):
+    """The bytes and mode of the regular file ``name`` in the open folder ``fd``.
+
+    Opened without following a link and non-blocking (a FIFO swapped in is never waited
+    on), and refused unless it is a regular file with one name (a hard link could name
+    any file of the user) of at most ``limit`` bytes that did not change while read.
+    """
+    opened = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    with os.fdopen(opened, "rb") as stream:
+        now = os.fstat(stream.fileno())
+        if not stat.S_ISREG(now.st_mode):
+            raise ValueError(f"{label} is neither a folder nor a regular file")
+        if now.st_nlink != 1:
+            raise ValueError(f"{label} has other names (a hard link)")
+        content = stream.read(min(now.st_size, limit) + 1)
+    if len(content) != now.st_size or len(content) > limit:
+        raise ValueError(f"{label} changed while it was read")
+    return content, now.st_mode
 
 
 def _installed_skill(root, name):
@@ -4462,9 +4473,14 @@ def _installed_skill(root, name):
         os.close(fd)
 
 
-def _skill_roots():
+def _codex_home():
+    home = os.path.expanduser("~")
+    return os.path.realpath(os.environ.get("CODEX_HOME") or os.path.join(home, ".codex"))
+
+
+def _skill_roots(what="skills"):
     """The skills folders kept in sync here, as ``(key, shown, base, parts)``, and notes
-    on the ones left alone.
+    on the ones left alone (``what`` names what is left alone in them).
 
     Every Claude account's (``~/.claude/accounts/<name>/skills``), the default Claude
     configuration's and Codex's (``$CODEX_HOME``, else ``~/.codex``). ``~/.claude`` and
@@ -4473,7 +4489,7 @@ def _skill_roots():
     """
     home = os.path.expanduser("~")
     claude = os.path.realpath(os.path.join(home, ".claude"))
-    codex = os.path.realpath(os.environ.get("CODEX_HOME") or os.path.join(home, ".codex"))
+    codex = _codex_home()
     roots: list[tuple[str, str, str, tuple[str, ...]]] = []
     notes: list[str] = []
     if os.path.isdir(claude):
@@ -4482,7 +4498,7 @@ def _skill_roots():
         roots.append(("codex", os.path.join(codex, "skills"), codex, ()))
     accounts = os.path.join(claude, "accounts")
     if os.path.islink(accounts):
-        notes.append(f"{accounts} is a symbolic link; its accounts' skills are left alone")
+        notes.append(f"{accounts} is a symbolic link; its accounts' {what} are left alone")
         return roots, notes
     try:
         names = sorted(os.listdir(accounts))
@@ -4493,19 +4509,20 @@ def _skill_roots():
         if not ACCOUNT.fullmatch(name):
             continue
         if os.path.islink(path):
-            notes.append(f"{path} is a symbolic link; its skills are left alone")
+            notes.append(f"{path} is a symbolic link; its {what} are left alone")
         elif os.path.isdir(path) and len(roots) < MAX_SKILL_ROOTS:
             roots.append(
                 (f"claude:{name}", os.path.join(path, "skills"), claude, ("accounts", name))
             )
         elif os.path.isdir(path):
-            notes.append(f"More than {MAX_SKILL_ROOTS} skills folders; {path} is left alone")
+            notes.append(f"More than {MAX_SKILL_ROOTS} {what} folders; {path} is left alone")
     return roots, notes
 
 
-def _open_skill_root(shown, base, parts, create):
-    """The skills folder ``base/parts/skills``, opened without following a link below
-    ``base``; made private when missing and ``create``, else None when missing."""
+def _open_skill_root(shown, base, parts, create, leaf="skills"):
+    """The folder ``base/parts/leaf`` (a skills folder by default), opened without
+    following a link below ``base``; made private when missing and ``create``, else None
+    when missing."""
     fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
     try:
         for part in parts:
@@ -4514,13 +4531,13 @@ def _open_skill_root(shown, base, parts, create):
             fd = following
         if create:
             try:
-                os.mkdir("skills", 0o700, dir_fd=fd)
+                os.mkdir(leaf, 0o700, dir_fd=fd)
             except FileExistsError:
                 pass
             except OSError as exc:
                 raise ValueError(f"Cannot create {shown}: {exc.strerror}") from None
         try:
-            root = os.open("skills", NO_FOLLOW_DIR, dir_fd=fd)
+            root = os.open(leaf, NO_FOLLOW_DIR, dir_fd=fd)
         except FileNotFoundError:
             if create:
                 raise
@@ -4708,14 +4725,14 @@ def _empty_skill_manifest():
     return {"version": 1, "bundle": None, "skills": {}, "roots": {}}
 
 
-def _read_skill_manifest():
-    """What the sync manages here: the bundle, each skill's digest, and by folder the
-    skills it put there. None yet is an empty manifest; a damaged one is an error."""
-    path = os.path.join(_skill_state(), SKILL_MANIFEST)
+def _read_manifest(name, empty, valid, kind):
+    """The state directory's manifest ``name``, ``empty`` when there is none yet; one this
+    user does not own or ``valid`` refuses is an error naming it as a ``kind`` manifest."""
+    path = os.path.join(_skill_state(), name)
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
-        return _empty_skill_manifest()
+        return empty
     except OSError as exc:
         raise ValueError(f"Cannot read {path}: {exc.strerror}") from None
     with os.fdopen(fd, "rb") as stream:
@@ -4723,10 +4740,21 @@ def _read_skill_manifest():
         raw = stream.read(1024 * 1024 + 1) if stat.S_ISREG(info.st_mode) else b""
     try:
         manifest = json.loads(raw)
-        valid = (
-            info.st_uid == os.getuid()
-            and isinstance(manifest, dict)
-            and set(manifest) == {"version", "bundle", "skills", "roots"}
+        ok = info.st_uid == os.getuid() and isinstance(manifest, dict) and valid(manifest)
+    except (ValueError, TypeError):
+        ok = False
+    if not ok:
+        raise ValueError(f"{path} is not a {kind} manifest babysit wrote; move it aside")
+    return manifest
+
+
+def _read_skill_manifest():
+    """What the sync manages here: the bundle, each skill's digest, and by folder the
+    skills it put there. None yet is an empty manifest; a damaged one is an error."""
+
+    def valid(manifest):
+        return bool(
+            set(manifest) == {"version", "bundle", "skills", "roots"}
             and manifest["version"] == 1
             and (manifest["bundle"] is None or SKILL_DIGEST.fullmatch(manifest["bundle"]))
             and isinstance(manifest["skills"], dict)
@@ -4743,27 +4771,29 @@ def _read_skill_manifest():
                 for names in manifest["roots"].values()
             )
         )
-    except (ValueError, TypeError):
-        valid = False
-    if not valid:
-        raise ValueError(f"{path} is not a skills manifest babysit wrote; move it aside")
-    return manifest
+
+    return _read_manifest(SKILL_MANIFEST, _empty_skill_manifest(), valid, "skills")
 
 
-def _write_skill_manifest(manifest):
-    """Replace the manifest whole, on disk before its name points at it."""
+def _write_manifest(name, manifest):
+    """Replace the state directory's manifest ``name`` whole, on disk before its name
+    points at it."""
     directory = _skill_state(create=True)
-    fd, temporary = tempfile.mkstemp(prefix=".skills-", dir=directory)
+    fd, temporary = tempfile.mkstemp(prefix=f".{name}-", dir=directory)
     try:
         with os.fdopen(fd, "w") as stream:
             json.dump(manifest, stream, sort_keys=True)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, os.path.join(directory, SKILL_MANIFEST))
+        os.replace(temporary, os.path.join(directory, name))
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(temporary)
         raise
+
+
+def _write_skill_manifest(manifest):
+    _write_manifest(SKILL_MANIFEST, manifest)
 
 
 def _bounded_notes(items):
@@ -4829,7 +4859,7 @@ def _take_skill_bundle(path):
     bundles = os.path.realpath(os.path.expanduser(SKILL_BUNDLES))
     try:
         if os.path.dirname(path) != bundles:
-            raise ValueError(f"Skill bundles are taken only from {bundles}")
+            raise ValueError(f"Bundles are taken only from {bundles}")
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as stream:
             info = os.fstat(stream.fileno())
@@ -4841,7 +4871,7 @@ def _take_skill_bundle(path):
             with contextlib.suppress(OSError):
                 os.unlink(path)
     if len(data) > MAX_SKILL_BUNDLE:
-        raise ValueError(f"Skill bundle exceeds {MAX_SKILL_BUNDLE} bytes")
+        raise ValueError(f"The staged bundle exceeds {MAX_SKILL_BUNDLE} bytes")
     return data
 
 
@@ -4923,6 +4953,443 @@ def _host_skills_install(path, sha256):
     return answer
 
 
+# Files in the home kept in sync with the controller's (home_sync) --------------------
+
+# The only files the sync writes, by their path below the home as a bundle names them:
+# the Claude instructions (written into the default configuration and every account),
+# Codex's, and helpers in ~/.local/bin, which babysit-bwrap puts on every sandbox's PATH.
+HOME_INSTRUCTIONS = {".claude/CLAUDE.md": "CLAUDE.md", ".codex/AGENTS.md": "AGENTS.md"}
+HOME_BIN = ".local/bin/"
+HOME_FILE = re.compile(
+    r"\.claude/CLAUDE\.md|\.codex/AGENTS\.md|\.local/bin/[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
+)
+MAX_HOME_FILES = 64
+# Helpers that would shadow a tool agents or babysit run, in any case.
+RESERVED_HELPERS = frozenset(
+    "claude codex git gh bash sh zsh fish env sudo ssh python python3 node npm npx uv uvx "
+    "bwrap docker herdr herdr-core hc babysit-bwrap".split()
+)
+MAX_HOME_FILE_BYTES = 1024 * 1024
+MAX_HOME_BYTES = MAX_SKILL_BYTES
+# A file by whose configuration reads it: ``claude`` (the default), ``claude:<account>``,
+# ``codex``, or ``bin:<name>`` for a helper.
+HOME_KEY = re.compile(
+    r"codex|claude(:[A-Za-z0-9][A-Za-z0-9_-]{0,63})?|bin:[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
+)
+MAX_HOME_KEYS = MAX_SKILL_ROOTS + MAX_HOME_FILES + 1
+HOME_MANIFEST = "home-files.json"
+# In the state directory no sandbox sees: each content the sync replaced that it had
+# not written, by path and digest, and the files being written before they are moved
+# into place. A file written beside its destination could be opened or linked there by
+# the agent whose configuration folder it is, which babysit-bwrap leaves writable.
+HOME_SAVED = "home-files-saved"
+HOME_STAGE = "home-files-stage"
+
+
+def home_file_refused(name):
+    """Why the sync refuses the path ``name`` below the home; None for one it writes."""
+    if not isinstance(name, str) or not HOME_FILE.fullmatch(name):
+        return (
+            f"Refusing {str(name)[:100]!r}: only .claude/CLAUDE.md, .codex/AGENTS.md and "
+            ".local/bin/<name> are synced"
+        )
+    if name.startswith(HOME_BIN) and name[len(HOME_BIN) :].casefold() in RESERVED_HELPERS:
+        return f"Refusing {name!r}: the name is reserved, as the helper would shadow that tool"
+    return None
+
+
+def home_entries(data):
+    """A home bundle's files: ``{name: (executable, content)}``.
+
+    The bundle is a plain tar of regular files only, each named by a path ``HOME_FILE``
+    allows and no reserved helper name, none twice in any case, within the count and
+    size limits; anything else (a folder, link, device, absolute path, ``..`` or control
+    character among them) refuses it whole. Only a helper keeps its executable bit.
+    """
+    try:
+        archive = tarfile.open(fileobj=io.BytesIO(data), mode="r:")
+        members = archive.getmembers()
+    except (tarfile.TarError, EOFError) as exc:
+        raise ValueError(f"Home bundle is not a tar archive: {exc}") from None
+    if len(members) > MAX_HOME_FILES:
+        raise ValueError(f"Home bundle holds more than {MAX_HOME_FILES} files")
+    files: dict[str, tuple[bool, bytes]] = {}
+    seen = set()
+    total = 0
+    for member in members:
+        name = member.name
+        if said := home_file_refused(name):
+            raise ValueError(f"Home bundle: {said}")
+        if not member.isreg():
+            raise ValueError(f"Home bundle: Refusing {name!r}: not a regular file")
+        # Twice in any case: macOS's file system does not tell them apart.
+        if name.casefold() in seen:
+            raise ValueError(f"Home bundle entry {name!r} appears twice")
+        seen.add(name.casefold())
+        total += member.size
+        if member.size > MAX_HOME_FILE_BYTES or total > MAX_HOME_BYTES:
+            raise ValueError(f"Home bundle entry {name!r} exceeds the size limit")
+        stream = archive.extractfile(member)
+        content = stream.read() if stream else b""
+        if len(content) != member.size:
+            raise ValueError(f"Home bundle entry {name!r} is truncated")
+        files[name] = (name.startswith(HOME_BIN) and bool(member.mode & 0o100), content)
+    return files
+
+
+def home_digest(executable, content):
+    """One file's content and executable bit, as its manifest records it."""
+    return hashlib.sha256((b"x" if executable else b"f") + b"\0" + content).hexdigest()
+
+
+def _home_destinations(names):
+    """Where the bundle entries ``names`` go here, as ``(key, entry, folder, opener,
+    file)``, with ``opener`` the ``_open_skill_root`` arguments that open ``folder``;
+    by key, why an entry has nowhere to go; and notes on folders left alone.
+
+    The Claude instructions go to the default configuration and every account the
+    skills sync keeps, Codex's to its home as that sync finds it, and a helper to
+    ``~/.local/bin``. ``~/.claude`` and Codex's home may be a dotfile manager's links, as
+    for skills; each folder is opened from its parent, so no link below them or below
+    the home is followed.
+    """
+    destinations = []
+    problems = {}
+    notes: list[str] = []
+    if set(HOME_INSTRUCTIONS) & set(names):
+        roots, notes = _skill_roots("instructions")
+        for key, shown, base, parts in roots:
+            entry = ".codex/AGENTS.md" if key == "codex" else ".claude/CLAUDE.md"
+            if entry not in names:
+                continue
+            if parts:
+                opener = (base, parts[:-1], parts[-1])
+            else:
+                opener = (os.path.dirname(base), (), os.path.basename(base))
+            folder = os.path.dirname(shown)
+            destinations.append((key, entry, folder, opener, HOME_INSTRUCTIONS[entry]))
+        if ".codex/AGENTS.md" in names and not any(key == "codex" for key, *_ in roots):
+            problems["codex"] = f"{_codex_home()} is no folder; AGENTS.md is not installed"
+        if ".claude/CLAUDE.md" not in names:
+            notes = []  # About Claude's accounts only.
+    home = os.path.realpath(os.path.expanduser("~"))
+    for name in sorted(names):
+        if name.startswith(HOME_BIN):
+            helper = name[len(HOME_BIN) :]
+            folder = os.path.join(home, ".local", "bin")
+            opener = (home, (".local",), "bin")
+            destinations.append((f"bin:{helper}", name, folder, opener, helper))
+    return destinations, problems, notes
+
+
+def _home_file(folder, name, label):
+    """The file ``name`` in the open ``folder``, as ``(content, digest)``; None when it
+    is missing, and ``(None, None)`` when it has other names (a hard link): it is then
+    neither read nor kept, and replacing it only removes this name. ValueError says why
+    it is left alone: a link, a folder, anything else but a regular file, or a file over
+    the size limit."""
+    try:
+        info = os.stat(name, dir_fd=folder, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(info.st_mode):
+        raise ValueError(f"{label} is a symbolic link; left alone")
+    if stat.S_ISDIR(info.st_mode):
+        raise ValueError(f"{label} is a folder; left alone")
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"{label} is not a regular file; left alone")
+    if info.st_nlink > 1:
+        return None, None
+    if info.st_size > MAX_HOME_FILE_BYTES:
+        raise ValueError(f"{label} exceeds {MAX_HOME_FILE_BYTES} bytes; left alone")
+    try:
+        content, mode = read_regular(folder, name, label, MAX_HOME_FILE_BYTES)
+    except OSError as exc:
+        raise ValueError(f"Cannot read {label}: {exc.strerror or exc}; left alone") from None
+    return content, home_digest(bool(mode & 0o100), content)
+
+
+def _private_folder(name):
+    """The state directory's folder ``name``, made private when missing, as an open
+    descriptor and its path; ValueError unless it is a private folder of this user's."""
+    path = os.path.join(_skill_state(create=True), name)
+    with contextlib.suppress(FileExistsError):
+        os.mkdir(path, 0o700)
+    try:
+        fd = os.open(path, NO_FOLLOW_DIR)
+    except OSError as exc:
+        raise ValueError(f"Cannot open {path}: {exc.strerror}; move it aside") from None
+    info = os.fstat(fd)
+    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+        os.close(fd)
+        raise ValueError(f"{path} is not a private folder of this user's; move it aside")
+    return fd, path
+
+
+def _write_home_file(stage, folder, name, content, executable):
+    """Replace ``name`` in the open ``folder`` with a regular file written, flushed and
+    given its mode in the open private ``stage``, then renamed across. A link swapped in
+    meanwhile is replaced itself, never what it names, and a folder makes the rename
+    fail; so does a ``stage`` on another file system (``EXDEV``), with nothing written
+    into ``folder``."""
+    scratch = os.urandom(8).hex()
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    out = os.open(scratch, flags, 0o600, dir_fd=stage)
+    try:
+        with os.fdopen(out, "wb") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fchmod(stream.fileno(), 0o755 if executable else 0o644)
+            os.fsync(stream.fileno())
+        os.rename(scratch, name, src_dir_fd=stage, dst_dir_fd=folder)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(scratch, dir_fd=stage)
+        raise
+
+
+def _save_home_copy(label, content, digest):
+    """Keep ``content`` (``digest``), which the sync is about to replace at ``label``;
+    where it is kept, or None when this content was kept before. Each content has a name
+    of its own, so a later one never overwrites or is blocked by an earlier one."""
+    home = os.path.realpath(os.path.expanduser("~"))
+    shown = os.path.relpath(label, home) if label.startswith(home + "/") else label
+    name = shown.replace("%", "%25").replace("/", "%2F") + f".{digest[:16]}"
+    folder, saved = _private_folder(HOME_SAVED)
+    try:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        try:
+            out = os.open(name, flags, 0o600, dir_fd=folder)
+        except FileExistsError:
+            return None
+        try:
+            with os.fdopen(out, "wb") as stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+        except BaseException:
+            # A partial copy would stand for this content for good.
+            with contextlib.suppress(OSError):
+                os.unlink(name, dir_fd=folder)
+            raise
+    finally:
+        os.close(folder)
+    return os.path.join(saved, name)
+
+
+def _empty_home_manifest():
+    return {"version": 1, "bundle": None, "entries": {}, "files": {}}
+
+
+def _read_home_manifest():
+    """What the home sync manages here: the bundle, each entry's digest, and each file
+    it wrote, by path, with the digests it may hold as written (two while an install is
+    under way: the one before and the one being written)."""
+
+    def valid(manifest):
+        return bool(
+            set(manifest) == {"version", "bundle", "entries", "files"}
+            and manifest["version"] == 1
+            and (manifest["bundle"] is None or SKILL_DIGEST.fullmatch(manifest["bundle"]))
+            and isinstance(manifest["entries"], dict)
+            and all(
+                HOME_FILE.fullmatch(name)
+                and isinstance(digest, str)
+                and SKILL_DIGEST.fullmatch(digest)
+                for name, digest in manifest["entries"].items()
+            )
+            and isinstance(manifest["files"], dict)
+            and all(
+                os.path.isabs(path)
+                and len(path) <= MAX_TEXT
+                and not CONTROL.search(path)
+                and isinstance(digests, list)
+                and 1 <= len(digests) <= 2
+                and all(isinstance(d, str) and SKILL_DIGEST.fullmatch(d) for d in digests)
+                for path, digests in manifest["files"].items()
+            )
+        )
+
+    return _read_manifest(HOME_MANIFEST, _empty_home_manifest(), valid, "home files")
+
+
+def _host_home_files_status():
+    """Whether the files installed here are the home bundle last installed.
+
+    Answers the manifest's bundle hash; by file (``HOME_KEY``) None when it holds the
+    bundle's copy as installed, else why not; the files an install would mend
+    (``stale``: missing, changed, hard-linked, not babysit's copy yet or not recorded
+    yet, never a link, a folder or a folder that cannot be opened); and notes on folders
+    left alone.
+    """
+    with _skill_lock(exclusive=False):
+        manifest = _read_home_manifest()
+        destinations, problems, notes = _home_destinations(set(manifest["entries"]))
+        stale = []
+        for key, entry, folder, (base, parts, leaf), name in destinations:
+            label = os.path.join(folder, name)
+            problems[key] = None
+            try:
+                fd = _open_skill_root(folder, base, parts, False, leaf)
+                found = None
+                if fd is not None:
+                    try:
+                        found = _home_file(fd, name, label)
+                    finally:
+                        os.close(fd)
+            except ValueError as exc:
+                problems[key] = str(exc)
+                continue
+            if fd is None and not os.access(os.path.dirname(folder), os.W_OK):
+                problems[key] = f"Cannot create {folder}: Permission denied"
+                continue
+            if found is None:
+                problems[key] = f"{label} is missing"
+            elif found[1] is None:
+                problems[key] = f"{label} has other names (a hard link)"
+            elif found[1] != manifest["entries"][entry]:
+                recorded = label in manifest["files"]
+                problems[key] = f"{label} " + (
+                    "was changed" if recorded else "is not babysit's copy yet"
+                )
+            elif label not in manifest["files"]:
+                problems[key] = f"{label} is not recorded yet"
+            if problems[key]:
+                stale.append(key)
+        return {
+            "bundle": manifest["bundle"],
+            "stale": stale,
+            "files": {
+                key: None if said is None else _bounded_notes([said])[0]
+                for key, said in problems.items()
+            },
+            "skipped": _bounded_notes(notes),
+        }
+
+
+def _host_home_files_install(path, sha256):
+    """Install the home bundle staged at ``path``: each file in every place it goes.
+
+    The bundle must hash to ``sha256``. A file already holding the bundle's copy is
+    kept; any other regular file there is replaced, and content that is neither the
+    bundle's nor what the sync recorded writing there (a hand-made file, or one edited
+    since) is first kept under ``HOME_SAVED``. A hard-linked file is replaced unread. A
+    link, a folder or a file that cannot be read is left alone and reported. A file the
+    manifest records that the bundle no longer holds is removed only while it holds
+    what was written; an edited one is left and noted. Every file it may write is
+    recorded first, with no bundle and both the digest it held and the one written, so
+    an install cut short is finished, or undone, by the next one; the manifest then
+    records the bundle and what it wrote. Answers as ``home_files_status``, with the
+    reason a file could not be written.
+    """
+    _arg_paths([path])
+    if not isinstance(sha256, str) or not SKILL_DIGEST.fullmatch(sha256):
+        raise ValueError("Expected the bundle's SHA-256")
+    data = _take_skill_bundle(path)
+    if hashlib.sha256(data).hexdigest() != sha256:
+        raise ValueError("The home bundle does not match its SHA-256")
+    files = home_entries(data)
+    digests = {name: home_digest(*value) for name, value in files.items()}
+    with _skill_lock(exclusive=True):
+        manifest = _read_home_manifest()
+        written = {label: list(found) for label, found in manifest["files"].items()}
+        destinations, failures, notes = _home_destinations(set(files) | set(manifest["entries"]))
+        stage, staged = _private_folder(HOME_STAGE)
+        opened = [stage]
+        pending = []
+        try:
+            for leftover in os.listdir(stage):
+                with contextlib.suppress(OSError):
+                    os.unlink(leftover, dir_fd=stage)  # From an install cut short.
+            for key, entry, folder, (base, parts, leaf), name in destinations:
+                label = os.path.join(folder, name)
+                wanted = entry in files
+                try:
+                    create = wanted and entry.startswith(HOME_BIN)
+                    fd = _open_skill_root(folder, base, parts, create, leaf)
+                    if fd is None:
+                        written.pop(label, None)  # A folder of helpers, gone with them.
+                        continue
+                    opened.append(fd)
+                    found = _home_file(fd, name, label)
+                    if not wanted and found is not None and label in written:
+                        if found[1] is None:
+                            raise ValueError(f"{label} has other names (a hard link); left alone")
+                        if found[1] not in written[label]:
+                            raise ValueError(f"{label} was edited since it was synced; left alone")
+                        os.unlink(name, dir_fd=fd)
+                    if (
+                        wanted
+                        and found is not None
+                        and found[1]
+                        not in (
+                            digests[entry],
+                            *written.get(label, []),
+                        )
+                    ):
+                        if found[0] is not None and (
+                            saved := _save_home_copy(label, found[0], found[1])
+                        ):
+                            notes.append(f"{label} was replaced; its earlier content is in {saved}")
+                except (OSError, ValueError) as exc:
+                    said = str(exc)
+                    if isinstance(exc, OSError):
+                        said = f"Cannot update {label}: {exc.strerror or exc}"
+                    if wanted:
+                        failures[key] = said
+                    elif written.pop(label, None):
+                        notes.append(said)
+                    continue
+                if not wanted:
+                    written.pop(label, None)
+                elif found is not None and found[1] == digests[entry]:
+                    written[label] = [digests[entry]]
+                else:
+                    pending.append((fd, key, entry, label, name))
+            # Records of files no bundle entry reaches any more (an account removed,
+            # Codex's home moved) are dropped; the files are left alone.
+            reached = {os.path.join(folder, name) for _, _, folder, _, name in destinations}
+            for label in sorted(set(written) - reached):
+                del written[label]
+                if os.path.lexists(label):
+                    notes.append(f"{label} is no longer synced; left alone")
+            intent = dict(written)
+            for _, _, entry, label, _ in pending:
+                # What it held as written stays recorded until the new copy is in place.
+                intent[label] = list(dict.fromkeys([*written.get(label, [])[-1:], digests[entry]]))
+            _write_manifest(
+                HOME_MANIFEST,
+                {
+                    "version": 1,
+                    "bundle": None,
+                    "entries": {**manifest["entries"], **digests},
+                    "files": intent,
+                },
+            )
+            for fd, key, entry, label, name in pending:
+                try:
+                    _write_home_file(stage, fd, name, files[entry][1], files[entry][0])
+                    written[label] = [digests[entry]]
+                except OSError as exc:
+                    failures[key] = f"Cannot write {label}: {exc.strerror or exc}"
+                    if exc.errno == errno.EXDEV:
+                        failures[key] = f"Cannot install {label}: another file system than {staged}"
+            _write_manifest(
+                HOME_MANIFEST,
+                {"version": 1, "bundle": sha256, "entries": digests, "files": written},
+            )
+        finally:
+            for fd in opened:
+                os.close(fd)
+    answer = _host_home_files_status()
+    for key, said in failures.items():
+        # Why it is missing or not the bundle's, rather than only that it is.
+        if answer["files"].get(key):
+            answer["files"][key] = _bounded_notes([said])[0]
+    answer["skipped"] = _bounded_notes(list(dict.fromkeys(notes + answer["skipped"])))
+    return answer
+
+
 OPS: dict[str, Callable[..., Any]] = {
     "inventory": _host_inventory,
     "resolve": _host_resolve,
@@ -4952,6 +5419,8 @@ OPS: dict[str, Callable[..., Any]] = {
     "session_info": _host_session_info,
     "skills_status": _host_skills_status,
     "skills_install": _host_skills_install,
+    "home_files_status": _host_home_files_status,
+    "home_files_install": _host_home_files_install,
     "move_check": _host_move_check,
     "move_receive": _host_move_receive,
     "move_session": _host_move_session,
@@ -5490,11 +5959,12 @@ def validate_version(value):
     return value
 
 
-def validate_skills(value):
-    """A worker's skills sync answer: the bundle installed, each skills folder's state
-    (None, or why it lacks the bundle) and short notes on folders left alone."""
+def _validate_sync(value, field, key, limit):
+    """A sync's answer: the bundle installed, by ``key`` under ``field`` each place's
+    state (None, or why it lacks the bundle), the places an install would mend and short
+    notes on what was left alone."""
     _expect(
-        isinstance(value, dict) and set(value) == {"bundle", "roots", "stale", "skipped"},
+        isinstance(value, dict) and set(value) == {"bundle", field, "stale", "skipped"},
         "fields",
     )
     _expect(
@@ -5506,19 +5976,19 @@ def validate_skills(value):
     def note(x):
         return isinstance(x, str) and len(x) <= 512 and not CONTROL.search(x)
 
-    roots = value["roots"]
+    places = value[field]
     _expect(
-        isinstance(roots, dict)
-        and len(roots) <= MAX_SKILL_ROOTS
+        isinstance(places, dict)
+        and len(places) <= limit
         and all(
-            isinstance(k, str) and SKILL_ROOT.fullmatch(k) and (v is None or note(v))
-            for k, v in roots.items()
+            isinstance(k, str) and key.fullmatch(k) and (v is None or note(v))
+            for k, v in places.items()
         ),
-        "roots",
+        field,
     )
     _expect(
         isinstance(value["stale"], list)
-        and all(isinstance(k, str) and k in roots and roots[k] for k in value["stale"]),
+        and all(isinstance(k, str) and k in places and places[k] for k in value["stale"]),
         "stale",
     )
     _expect(
@@ -5528,6 +5998,16 @@ def validate_skills(value):
         "skipped",
     )
     return value
+
+
+def validate_skills(value):
+    """A worker's skills sync answer, by skills folder (``SKILL_ROOT``)."""
+    return _validate_sync(value, "roots", SKILL_ROOT, MAX_SKILL_ROOTS)
+
+
+def validate_home_files(value):
+    """A worker's home files sync answer, by file (``HOME_KEY``)."""
+    return _validate_sync(value, "files", HOME_KEY, MAX_HOME_KEYS)
 
 
 def validate_wt_prepare(value):
@@ -5973,6 +6453,8 @@ VALIDATORS = {
     "session_info": validate_session_info,
     "skills_status": validate_skills,
     "skills_install": validate_skills,
+    "home_files_status": validate_home_files,
+    "home_files_install": validate_home_files,
     "move_check": validate_move_check,
     "move_receive": validate_move_receive,
     "move_session": validate_move_session,

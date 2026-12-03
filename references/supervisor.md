@@ -1085,6 +1085,15 @@ Disabled machines stay valid for records already pinned to them.
 not starting with `.` or `-`), never `synced` (claude.ai's own bucket) or `babysit-pr`
 (the worker's deployed copy provides it). Without the key the worker's skills are left alone; an empty
 list removes the copies an earlier sync installed.
+`home_files`, optional, lists files below the worker's home kept the same as this
+user's chezmoi source (see Home files on workers): up to 64 unique paths, each exactly
+`.claude/CLAUDE.md`, exactly `.codex/AGENTS.md`, or `.local/bin/<name>` with a name of
+letters, digits, `.`, `_` and `-` (not starting with `.`, `_` or `-`, at most 64
+characters); any other path is refused with the entry named, and two entries differing
+only in case are refused. Helper names that would shadow a tool are reserved, in any
+case: `claude codex git gh bash sh zsh fish env sudo ssh python python3 node npm npx uv
+uvx bwrap docker herdr herdr-core hc babysit-bwrap`. Without the key the worker's files are left alone; an empty
+list removes the copies an earlier sync installed.
 
 Remote commands use `ssh` with `BatchMode`, a 5 s connect timeout, agent and port
 forwarding off whatever the ssh config says, and a shared
@@ -1160,7 +1169,8 @@ Issues, Sentry issues and new tasks that file an issue are refused with the reas
 The launch first compares the worker's deployed
 babysit-pr commit (`git rev-parse HEAD` in its `babysit_root`) with this machine's and
 refuses a mismatch, naming the `provision_worker.sh --user-step --sha <sha>` that fixes
-it, then syncs the worker's skills when it has `skills` (see Skills on workers). For a Linux worker whose `babysit_root` is the copy that script deploys
+it, then syncs the worker's skills when it has `skills` (see Skills on workers) and its
+instructions and helpers when it has `home_files` (see Home files on workers). For a Linux worker whose `babysit_root` is the copy that script deploys
 (`~/.local/share/babysit-pr/app`), the refusal also offers **Update <worker>**: the
 dashboard runs that user step, from this machine's commit, over the worker's ssh
 (`/api/worker-update`, one update per worker at a time), then reads the worker's commit
@@ -1338,3 +1348,71 @@ Residual: a worker agent granted Docker (`--enable=docker`) reaches every file o
 worker's user, as the Linux sandbox section says, the skills, the manifest and the staged
 bundles included, so it can change what the next launch of every account runs from its
 skills and, by rewriting the manifest, which copies the sync treats as its own.
+
+### Home files on workers
+
+A worker with `home_files` gets its agent instructions and helpers from this user's
+chezmoi source, as skills do (same pinned `chezmoi archive` command, environment, 30 s
+deadline and output limit), from the target `~/.config/babysit-pr/worker-home/<path>`:
+a worker's copies differ from this machine's own `~/.claude/CLAUDE.md` and
+`~/.codex/AGENTS.md` (they leave out Mac-only tooling), so they are separate files there.
+`scripts/home_sync.py` takes each as one regular file (a chezmoi symlink, a folder or
+anything else in its archive refuses the bundle; a path chezmoi does not manage is "not
+in your chezmoi source; add it with chezmoi add", and one chezmoi leaves out because it
+is or renders empty is "empty in your chezmoi source"), at most 1 MiB each, and packs them
+into one tar the way skills are packed, keeping the executable bit only for a
+`.local/bin/` helper. Its SHA-256 is its version, and a packing is reused for 30 s.
+
+The triggers are the skills' (every launch on the worker and **Update <worker>**), in
+probe ops `home_files_status` and `home_files_install`, with the bundle staged in the
+same `skill-bundles/` folder. The install takes the staged file as the skills install
+does and checks every entry again for itself: only `.claude/CLAUDE.md`,
+`.codex/AGENTS.md` and `.local/bin/<name>`, regular files only, no absolute path, `..`,
+control character, link, device or reserved helper name, none twice in any case, within
+the count and size limits; anything else refuses the whole bundle. `.claude/CLAUDE.md` is written to
+`~/.claude/CLAUDE.md` and to `CLAUDE.md` in every account folder the skills sync keeps,
+`.codex/AGENTS.md` to `AGENTS.md` in Codex's home as the skills sync finds it, and
+`.local/bin/<name>` to `~/.local/bin/<name>` (0755 when executable in the bundle, else
+0644; instructions 0644), making `~/.local/bin` private when it is missing. Each file is
+written in `~/.local/state/babysit-pr/home-files-stage/` (private, in the state
+directory no sandbox sees), flushed, given its mode and renamed across into its opened
+destination folder: never beside its destination, where the agent whose configuration
+folder it is (writable under babysit-bwrap but for the named files) could open or link
+it before the rename. A destination on another file system than the state directory
+cannot be renamed into; that file is reported, with both folders named, and nothing is
+written there. No link below the home, `~/.claude` or Codex's home is followed, and a
+destination that is a link, a folder, anything else but a regular file or over the size
+limit is left alone and reported (it is not stale, as installing again would not mend
+it). A destination with other names (a hard link) is stale and is replaced unread: the
+rename removes only that name.
+
+Unlike skills, a named file the sync did not write is replaced: the user named it.
+Whenever a destination holds content that is neither the bundle's nor what the sync
+recorded writing there (a hand-made file, a synced file edited since, one hand-made
+again after the sync removed it), that content is kept first in
+`~/.local/state/babysit-pr/home-files-saved/` there, named by its path below the home
+(`/` written `%2F`) and the start of its digest, so each different content is kept once
+and none overwrites another; the install notes where. Hard-linked content is not read,
+so not kept. `~/.local/state/babysit-pr/home-files.json` records the bundle, each
+entry's digest and, by path, each file it wrote with the digest written (content and
+executable bit). A file it records that the bundle no longer holds is removed only while
+it still holds what was written; one edited since is left and noted once. Records of
+files no entry reaches any more (an account removed, Codex's home moved) are dropped,
+and the files left alone. Content is kept before anything is recorded, and every file
+the install may write is recorded, with no bundle and both the digest it held as written
+and the new one, before the first is written, so an install cut short is finished by
+the next launch, or the file removed if its entry was dropped meanwhile. `home_files_status` digests every destination again,
+so a file an agent or a person changed is reinstalled at the next launch.
+
+A sync fails as the skills sync does, and also when it leaves a file the launch reads
+without the bundle's copy: the launch's own instructions, when named (the `CLAUDE.md`
+of the Claude account it runs as, which is the default configuration's for the default
+account; Codex's `AGENTS.md` for Codex), or any helper. The
+same rule then applies: cron runs, scheduled launches and sub-tasks stop with the reason;
+a launch a person starts goes ahead with it on the operation (`home_files_warning`), a
+resume with it in the resume's warning, and a repair with it in `worker.log`. Other
+files it could not write are reported, not a failure. `GET /api/machines` gives each
+worker's `home_files` as last seen, with the skills' `state` values and `problems` by
+file (`claude`, `claude:<account>`, `codex`, `bin:<name>`), and the Workspaces machine
+badge shows it in its tooltip. Tokens and other secrets are never synced. The Docker
+residual above applies to these files and their manifest too.

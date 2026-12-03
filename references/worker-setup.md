@@ -332,14 +332,21 @@ the sandboxed Claude can't save the answers into its read-only `settings.json`. 
 settings already have). `--check` reports an account that is missing either, or that
 is not signed in.
 
-**Instructions.** Nothing copies your global agent instructions to the worker.
-babysit-bwrap creates a missing `CLAUDE.md` or `AGENTS.md` as an empty placeholder,
-so without them, worker agents run without your rules. Copy the controller's
-`~/.claude/CLAUDE.md` into the worker's `~/.claude/CLAUDE.md` and into each
-`~/.claude/accounts/<name>/CLAUDE.md`, and copy `~/.codex/AGENTS.md` into
-`~/.codex/AGENTS.md`. Use real files, not links, because babysit-bwrap refuses links
-there. In the copy, inline any `@` import, drop or adapt instructions that name
-helpers or paths the worker lacks, and point sandboxed agents at
+**Instructions.** babysit-bwrap creates a missing `CLAUDE.md` or `AGENTS.md` as an
+empty placeholder, so without them, worker agents run without your rules. The
+dashboard keeps them for you when the worker's `machines.json` entry names them in
+`"home_files"` (step 3): keep the worker's versions in the controller's chezmoi source
+as the targets `~/.config/babysit-pr/worker-home/.claude/CLAUDE.md` and
+`~/.config/babysit-pr/worker-home/.codex/AGENTS.md`, and before each launch there it
+writes the first into the worker's `~/.claude/CLAUDE.md` and every
+`~/.claude/accounts/<name>/CLAUDE.md`, and the second into `~/.codex/AGENTS.md`, as
+real files (babysit-bwrap refuses links there). Copies you made there by hand are
+replaced, and so is a hand edit to a synced file on the worker, at the next launch:
+the content it replaces is first kept in `~/.local/state/babysit-pr/home-files-saved/`
+there (named by the file's path and the start of its digest), and the launch's notes
+say where. Edit the chezmoi source instead. The worker's versions are separate
+files from the controller's own: in them, inline any `@` import, drop or adapt
+instructions that name helpers or paths the worker lacks, and point sandboxed agents at
 `$BABYSIT_ARTIFACT_DIR` for files meant for you. Also tell them where large data goes,
 for example:
 
@@ -357,13 +364,16 @@ for example:
 ```
 
 Helpers in `~/.local/bin` are on
-the sandbox's PATH (read-only). A Matrix token in `~/.config/matrix-commander` is
+the sandbox's PATH (read-only). The dashboard keeps those named in `"home_files"`
+(`.local/bin/<name>`) from `~/.config/babysit-pr/worker-home/.local/bin/<name>` in the
+chezmoi source the same way, executable when the source's file is. Tokens are never
+synced: a Matrix token in `~/.config/matrix-commander` stays the worker's own, and is
 bound read-only into every sandbox, like `~/.config/gh`, so any worker agent can read
 it. Claude's auto-memory stays on the
 host and account that wrote it, and Codex never reads it. Put any rule that must
 hold on every machine in these files, not in a memory. `--check` warns about a
-missing or empty file. After changing the instructions on the controller, copy them
-again.
+missing or empty file. After changing the worker's instructions, commit them to the
+chezmoi source (`chezmoi add` or `chezmoi re-add`); the next launch installs them.
 
 The worker's `gh` login is used only by agents and git on the worker; the controller
 keeps polling GitHub with its own. Prefer a fine-grained token or a separate GitHub
@@ -577,7 +587,12 @@ self-updates outside these checks; reinstall via the script with a new pin inste
    chezmoi source in sync on the worker: each launch there installs them into every `~/.claude/accounts/<name>/skills`, `~/.claude/skills` and
    `~/.codex/skills` first (Skills on workers in the supervisor reference). Do not copy
    or link skills there by hand under the same names: the sync leaves folders it did not
-   make alone.
+   make alone. Add, for example,
+   `"home_files": [".claude/CLAUDE.md", ".codex/AGENTS.md", ".local/bin/artefact-share"]`
+   to keep the worker's instructions and helpers from
+   `~/.config/babysit-pr/worker-home/` in the chezmoi source (Home files on workers in
+   the supervisor reference); only `.claude/CLAUDE.md`, `.codex/AGENTS.md` and
+   `.local/bin/<name>` are accepted.
 
 4. Keep the worker's babysit-pr at the controller's SHA: rerun the user step with the
    new `--sha` after updating the controller. A mismatch blocks remote work.

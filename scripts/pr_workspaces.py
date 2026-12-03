@@ -33,6 +33,7 @@ import dashboard_settings
 import exit_watch
 import github_cli
 import hc_panes
+import home_sync
 import machines
 import placement
 import remote_probe
@@ -1407,7 +1408,8 @@ class Workspaces:
         ``available`` and ``reason`` are placement's verdict for any launch: whether a
         person may choose the machine, and why not or what holds Auto back. A worker also
         says whether its babysit-pr can be updated from here, its last update, and how its
-        skills stand (``skill_sync.status``; None when it keeps none in sync).
+        skills and home files stand (``skill_sync.status``, ``home_sync.status``; None
+        when it keeps none in sync).
         """
         config, loads = self.loads.snapshot()
         updates = self.worker_updates.snapshot()
@@ -1424,6 +1426,7 @@ class Workspaces:
                     "updatable": worker_updates.updatable(m),
                     "update": updates.get(m.id),
                     "skills": skill_sync.status(m, self.home),
+                    "home_files": home_sync.status(m, self.home),
                     # Without both addresses the dashboard cannot keep it to /api/worker/.
                     "fenced": machines.fenced(m),
                 }
@@ -4102,8 +4105,9 @@ class Workspaces:
         exit watch of the agent it typed, which is recorded here with the machine. The
         checkout and agent are verified through probe ops and the worker's herdr: nothing
         on this machine reads a worker's paths. The worker's skills are brought to this
-        machine's first (``skill_sync``): a failure stops a scheduled launch or a sub-task,
-        and is a warning on the operation of one a person started.
+        machine's first (``skill_sync``), and its instructions and helpers
+        (``home_sync``): a failure stops a scheduled launch or a sub-task, and is a
+        warning on the operation of one a person started.
 
         A task in a directory (``is_directory``) makes no checkout: a probe op checks the
         one it names there, and wt types the agent in it as it is (`wt --dir`).
@@ -4169,6 +4173,14 @@ class Workspaces:
                         if op.get("exit_marker") or op.get("parent"):
                             raise
                         self.save_operation(op, skills_warning=str(exc))
+                if machine.home_files is not None:
+                    self.save_operation(op, message=f"Syncing home files to {machine.label}")
+                    try:
+                        home_sync.ensure(self.home, machine, op["agent"], op.get("claude_account"))
+                    except ValueError as exc:
+                        if op.get("exit_marker") or op.get("parent"):
+                            raise
+                        self.save_operation(op, home_files_warning=str(exc))
                 scratch = is_scratch(pr)
                 also: list[tuple[str, str | None, str]] = []
                 label: list[str] = []
