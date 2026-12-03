@@ -369,7 +369,10 @@ the sandbox's PATH (read-only). The dashboard keeps those named in `"home_files"
 chezmoi source the same way, executable when the source's file is. Tokens are never
 synced: a Matrix token in `~/.config/matrix-commander` stays the worker's own, and is
 bound read-only into every sandbox, like `~/.config/gh`, so any worker agent can read
-it. Claude's auto-memory stays on the
+it. So is `~/.config/tack`: put a page-publishing token in `~/.config/tack/token`
+(mode 600) by hand, name an `artefact-share` helper in `"home_files"`, and every worker
+agent can publish an HTML page and hand you its link. Use a token for an identity that
+is not an admin of that server, since every agent can read it. Claude's auto-memory stays on the
 host and account that wrote it, and Codex never reads it. Put any rule that must
 hold on every machine in these files, not in a memory. `--check` warns about a
 missing or empty file. After changing the worker's instructions, commit them to the
