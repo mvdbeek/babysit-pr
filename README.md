@@ -746,6 +746,16 @@ launch option, or a sandbox whose grants cannot be recovered prevents the restar
 This action requires a dashboard admin, including in report mode. Restarting the sandbox
 also ends any temporary credential grants attached to the old launch.
 
+**Grant Docker…** in the same menu restarts an idle worker session with its Linux
+worker's rootless Docker socket, as a launch with **Allow Docker** would have it
+(`POST /api/workspace-docker-grant` with `{workspace, pane, session, enabled}`). It is
+offered on a worker with the `docker` label, once its babysit-bwrap launch shows whether
+it has Docker already; an agent that has it gets **Revoke Docker…** instead. A container
+can mount any file of the worker's user, so the grant trusts the agent with all of them.
+Directory grants, GPG access and supported launch options are kept, under the same
+checks and admin requirement as **Grant directory…**; an agent that already has the
+requested access is not restarted.
+
 **Grant credential…** in a worker session’s **More actions** menu lets that launch
 read a gopass credential for a duration you set in minutes. In **Settings → Credentials**,
 add a profile with a gopass entry name and choose its password line or entire entry.

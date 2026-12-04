@@ -6687,6 +6687,77 @@ def test_grant_directory_to_a_worker_session(page, dashboard_site, viewer_routes
     ]
 
 
+def test_grant_and_revoke_docker_for_a_worker_session(
+    page, dashboard_site, viewer_routes, workspace_routes
+):
+    url, _ = dashboard_site
+    workspace_routes[0]["matches"][0]["workspace_id"] = "mini/w1"
+    agent = {
+        "pane": "w1:p2",
+        "agent": "codex",
+        "status": "idle",
+        "session": "s1",
+        "docker": False,
+        "docker_grant": True,
+    }
+    viewer_routes["agents"] = [agent]
+    grants = []
+
+    def grant(route):
+        assert route.request.headers["x-babysit-action"] == "workspace-docker-grant"
+        grants.append(route.request.post_data_json)
+        route.fulfill(json={"changed": True, "pane": "w1:p2", "docker": True, "warning": None})
+
+    page.route("**/api/workspace-docker-grant", grant)
+    page.goto(url + "/#prs")
+    page.locator("#pr-list tr").first.get_by_role("button", name="Transcript", exact=True).click()
+    page.get_by_role("button", name="More actions for Codex in w1:p2").click()
+    expect(
+        page.get_by_role("button", name="Revoke Docker access from Codex in w1:p2")
+    ).to_have_count(0)
+    page.get_by_role("button", name="Grant Docker access to Codex in w1:p2").click()
+    dialog = page.get_by_role("dialog", name="Docker access")
+    expect(dialog).to_contain_text("trusts the agent with all of them")
+    dialog.get_by_role("button", name="Restart with Docker").click()
+    expect(dialog.get_by_role("status")).to_have_text("Docker access granted.")
+    expect(dialog.get_by_role("button", name="Restart with Docker")).to_be_hidden()
+    assert grants == [{"workspace": "mini/w1", "pane": "w1:p2", "session": "s1", "enabled": True}]
+    dialog.get_by_role("button", name="Close Docker access").click()
+    # Once the agent has it, the menu offers to take it away.
+    agent["docker"] = True
+    page.reload()
+    page.locator("#pr-list tr").first.get_by_role("button", name="Transcript", exact=True).click()
+    page.get_by_role("button", name="More actions for Codex in w1:p2").click()
+    page.get_by_role("button", name="Revoke Docker access from Codex in w1:p2").click()
+    expect(dialog.get_by_role("button", name="Restart without Docker")).to_be_visible()
+
+
+def test_a_worker_without_docker_offers_no_docker_grant(
+    page, dashboard_site, viewer_routes, workspace_routes
+):
+    url, _ = dashboard_site
+    workspace_routes[0]["matches"][0]["workspace_id"] = "mini/w1"
+    viewer_routes["agents"] = [
+        {
+            "pane": "w1:p2",
+            "agent": "codex",
+            "status": "idle",
+            "session": "s1",
+            "docker": False,
+            "docker_grant": False,
+        }
+    ]
+    page.goto(url + "/#prs")
+    page.locator("#pr-list tr").first.get_by_role("button", name="Transcript", exact=True).click()
+    page.get_by_role("button", name="More actions for Codex in w1:p2").click()
+    expect(
+        page.get_by_role("button", name="Grant directory access to Codex in w1:p2")
+    ).to_be_visible()
+    expect(page.get_by_role("button", name="Grant Docker access to Codex in w1:p2")).to_have_count(
+        0
+    )
+
+
 def test_transcript_offers_change_agent_in_its_checkout(page, dashboard_site, viewer_routes):
     url, _ = dashboard_site
     viewer_routes["agents"] = [
