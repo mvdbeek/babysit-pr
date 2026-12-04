@@ -439,7 +439,9 @@ def watch_until_done(result, home, marker, message):
 def docker_status(workspace_id, live=_UNSET, machine=None):
     """Report observed access; a failed probe must never look like disabled access.
 
-    A worker's agents have none to report: their sandbox is not Safehouse on this Mac.
+    A worker's agents are not in Safehouse on this Mac: the composer's toggle does not
+    apply to them. A Linux worker's babysit-bwrap launch reports its ``docker`` access
+    (None where unknown) and ``docker_grant``, whether its menu may change it.
     Each agent's ``model`` and ``effort`` are reported too, "" where unknown, and a
     Claude agent's ``claude_account``, None where unknown.
     """
@@ -447,11 +449,13 @@ def docker_status(workspace_id, live=_UNSET, machine=None):
     if machine is not None:
         for target in result:
             target.update(
-                docker=None,
                 docker_supported=False,
                 docker_error="Docker access can only be inspected for agents on this Mac",
                 credential_grant=machine.os == "linux",
                 **worker_settings(target, machine),
+            )
+            target["docker_grant"] = machine.os == "linux" and (
+                "docker" in machine.labels or target["docker"] is True
             )
         return result
     for target in result:
@@ -473,18 +477,23 @@ def docker_status(workspace_id, live=_UNSET, machine=None):
 
 
 def worker_settings(target, machine):
-    """A worker's agent's settings, as its command line there names them."""
+    """A worker's agent's settings, as its command line there names them, and whether
+    its babysit-bwrap sandbox has Docker (None without exactly one such sandbox)."""
     kind = target.get("agent")
+    settings: dict[str, str | bool | None] = {"model": "", "effort": "", "docker": None}
     try:
         procs = herdr_handoff.result(
             "pane", "process-info", "--pane", target["pane"], machine=machine
         )["process_info"]
+        wrapper = sandbox_argv(procs)
+        if wrapper is not None:
+            settings["docker"] = "docker" in launch_features(wrapper)
         found = [p for p in procs["foreground_processes"] if herdr_handoff.program(p) == kind]
         if kind in RESUME and len(found) == 1 and isinstance(found[0].get("argv"), list):
-            return agent_settings.from_argv(found[0]["argv"], kind)
+            settings.update(agent_settings.from_argv(found[0]["argv"], kind))
     except (ValueError, RuntimeError, KeyError, TypeError, OSError, subprocess.SubprocessError):
         pass
-    return {"model": "", "effort": ""}
+    return settings
 
 
 def set_docker(request, home=None):
@@ -750,18 +759,36 @@ def change_settings(request, home=None, machine=None):
     }
 
 
+def sandbox_argv(procs):
+    """The command line of the one bwrap sandbox among a pane's foreground processes;
+    None when there is none, or more than one."""
+    # With --unshare-pid, bwrap stays outside the namespace and forks a copy of itself as
+    # its init, so one sandbox is two bwrap processes with the same command line.
+    wrappers = {
+        tuple(p.get("argv") or ())
+        for p in procs.get("foreground_processes") or []
+        if herdr_handoff.program(p) == "bwrap"
+    }
+    return list(next(iter(wrappers))) if len(wrappers) == 1 else None
+
+
+def launch_features(argv):
+    """The grants (``docker``, ``gpg``) a babysit-bwrap command line passes, by the
+    environment it sets for them."""
+    return tuple(
+        name
+        for name, variable in (("docker", "DOCKER_HOST"), ("gpg", "GNUPGHOME"))
+        if any(argv[i] == "--setenv" and argv[i + 1] == variable for i in range(len(argv) - 1))
+    )
+
+
 def worker_sandbox_options(procs, kind, session):
     """Recover the writable binds and agent arguments from a babysit-bwrap launch."""
     processes = procs.get("foreground_processes") or []
     agents = [p for p in processes if herdr_handoff.program(p) == kind]
-    # With --unshare-pid, bwrap stays outside the namespace and forks a copy of itself as
-    # its init, so one sandbox is two bwrap processes with the same command line.
-    wrappers = {
-        tuple(p.get("argv") or ()) for p in processes if herdr_handoff.program(p) == "bwrap"
-    }
-    if len(agents) != 1 or len(wrappers) != 1:
+    argv = sandbox_argv(procs)
+    if len(agents) != 1 or argv is None:
         raise ValueError("Cannot inspect this agent's sandbox; nothing was stopped")
-    argv = list(next(iter(wrappers)))
     known_environment = {
         "PATH",
         "HOME",
@@ -823,13 +850,7 @@ def worker_sandbox_options(procs, kind, session):
         if word
         not in {"--dangerously-skip-permissions", "--dangerously-bypass-approvals-and-sandbox"}
     ]
-    features = tuple(
-        name
-        for name, variable in (("docker", "DOCKER_HOST"), ("gpg", "GNUPGHOME"))
-        if "--setenv" in argv
-        and any(argv[i] == "--setenv" and argv[i + 1] == variable for i in range(len(argv) - 1))
-    )
-    return binds[0], binds[1:], options, features
+    return binds[0], binds[1:], options, launch_features(argv)
 
 
 def grant_directory(request, home, machine):
@@ -839,6 +860,34 @@ def grant_directory(request, home, machine):
         raise ValueError("Choose a running session and a directory")
     if machine is None or machine.os != "linux":
         raise ValueError("Directory grants require a Linux worker session")
+    return restart_worker(request, home, machine, directory=request["directory"])
+
+
+def grant_docker(request, home, machine):
+    """Restart one idle Linux worker session with Docker access turned on or off.
+
+    babysit-bwrap binds the worker's rootless Docker socket at a launch, so only a
+    restart changes it. A worker without the ``docker`` label has no daemon to offer.
+    """
+    keys = {"workspace", "pane", "session"}
+    if set(request) != {*keys, "enabled"} or not (
+        isinstance(request["enabled"], bool)
+        and all(isinstance(request[k], str) and request[k] for k in keys)
+    ):
+        raise ValueError("Invalid Docker access parameters")
+    if machine is None or machine.os != "linux":
+        raise ValueError("Docker grants require a Linux worker session")
+    if request["enabled"] and "docker" not in machine.labels:
+        raise ValueError(f"{machine.label} has no docker label; it offers no Docker to grant")
+    return restart_worker(request, home, machine, docker=request["enabled"])
+
+
+def restart_worker(request, home, machine, *, directory=None, docker=None):
+    """Quit an idle Linux worker session and resume it in its pane with its sandbox's
+    grants, plus ``directory`` (checked on the worker) or with Docker set to ``docker``.
+
+    The result's ``docker`` is the access the session resumed with.
+    """
     pane, session = request["pane"], request["session"]
     target = next(
         (
@@ -850,18 +899,24 @@ def grant_directory(request, home, machine):
     )
     if target is None or target.get("agent") not in RESUME:
         raise ValueError("That session is no longer running in this pane; refresh")
-    directory = remote_probe.call(
-        home,
-        machine,
-        "directory_grant",
-        30,
-        path=request["directory"],
-        babysit_root=machine.babysit_root,
-    )["path"]
+    added = []
+    if directory is not None:
+        added.append(
+            remote_probe.call(
+                home,
+                machine,
+                "directory_grant",
+                30,
+                path=directory,
+                babysit_root=machine.babysit_root,
+            )["path"]
+        )
     info, procs, _ = herdr_handoff.inspect(pane, machine)
     if (info.get("agent_session") or {}).get("value") != session:
         raise ValueError("The agent changed; refresh")
     config, directories, options, features = worker_sandbox_options(procs, target["agent"], session)
+    if docker is not None and ("docker" in features) == docker:
+        return {"changed": False, "pane": pane, "docker": docker, "warning": None}
     process = next(
         p for p in procs["foreground_processes"] if herdr_handoff.program(p) == target["agent"]
     )
@@ -882,9 +937,9 @@ def grant_directory(request, home, machine):
         )
     # Check length and argument safety before quitting the running process.
     settings = {
-        "directories": [*directories, directory],
+        "directories": [*directories, *added],
         "launch_options": options,
-        "docker": "docker" in features,
+        "docker": "docker" in features if docker is None else docker,
         "features": tuple(f for f in features if f != "docker"),
     }
     command = remote_command(machine, chosen, found, "", None, settings)
@@ -911,7 +966,12 @@ def grant_directory(request, home, machine):
         )
     except ValueError as exc:
         raise ValueError(f"The agent quit, but its session did not resume: {exc}") from exc
-    return {"changed": True, "pane": result.get("pane"), "warning": result.get("warning")}
+    return {
+        "changed": True,
+        "pane": result.get("pane"),
+        "docker": settings["docker"],
+        "warning": result.get("warning"),
+    }
 
 
 def bwrap_grants(procs):

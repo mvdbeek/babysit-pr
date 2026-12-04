@@ -45,6 +45,45 @@
     }
   };
 
+  let dockerTarget = null;
+  let dockerEnabled = false;
+  const dockerDialog = document.getElementById("docker-grant");
+  const dockerForm = document.getElementById("docker-grant-form");
+  const dockerStatus = document.getElementById("docker-grant-status");
+  const dockerClose = document.getElementById("docker-grant-close");
+  const dockerSubmit = dockerForm.querySelector('button[type="submit"]');
+  let dockerSaving = false;
+  dockerClose.onclick = () => dockerDialog.close();
+  dockerDialog.addEventListener("cancel", (event) => {
+    if (dockerSaving) event.preventDefault();
+  });
+  dockerForm.onsubmit = async (event) => {
+    event.preventDefault();
+    dockerSaving = true;
+    dockerClose.disabled = dockerSubmit.disabled = true;
+    dockerStatus.textContent = "Restarting the agent…";
+    try {
+      const value = await request("workspace-docker-grant", {
+        ...dockerTarget,
+        enabled: dockerEnabled,
+      });
+      // Asking again would restart toward a setting the menu no longer shows.
+      dockerForm.hidden = true;
+      dockerStatus.textContent =
+        value.warning ||
+        (value.changed
+          ? `Docker access ${dockerEnabled ? "granted" : "revoked"}.`
+          : value.docker === dockerEnabled
+            ? `The agent already ${dockerEnabled ? "has" : "lacks"} Docker access; it was not restarted.`
+            : "The agent was not restarted.");
+    } catch (error) {
+      dockerStatus.textContent = error.message;
+    } finally {
+      dockerSaving = false;
+      dockerClose.disabled = dockerSubmit.disabled = false;
+    }
+  };
+
   async function request(action, body) {
     let response;
     try {
@@ -60,7 +99,11 @@
       );
     } catch {
       throw Error(
-        ["workspace-credential-grant", "workspace-directory-grant"].includes(action)
+        [
+          "workspace-credential-grant",
+          "workspace-directory-grant",
+          "workspace-docker-grant",
+        ].includes(action)
           ? "The connection dropped. Check the session before granting access again."
           : "Could not reach the dashboard.",
       );
@@ -144,6 +187,24 @@
       directoryStatus.textContent = "";
       document.getElementById("directory-grant-target").textContent = `Grant access to ${label}.`;
       directoryDialog.showModal();
+    },
+    // Grants (or revokes) the worker's rootless Docker socket by restarting the agent.
+    grantDocker(recipient, label, enabled) {
+      dockerTarget = recipient;
+      dockerEnabled = enabled;
+      dockerForm.hidden = false;
+      dockerStatus.textContent = "";
+      document.getElementById("docker-grant-target").textContent = enabled
+        ? `Grant Docker access to ${label}.`
+        : `Revoke Docker access from ${label}.`;
+      document.getElementById("docker-grant-note").textContent = enabled
+        ? "The idle agent will restart in the same session with the worker's rootless Docker " +
+          "socket until it exits. A container can mount any file of the worker's user, so " +
+          "this trusts the agent with all of them."
+        : "The idle agent will restart in the same session without Docker.";
+      dockerSubmit.textContent = enabled ? "Restart with Docker" : "Restart without Docker";
+      dockerDialog.showModal();
+      dockerSubmit.focus();
     },
     async grant(recipient, label, restarts = false) {
       target = recipient;

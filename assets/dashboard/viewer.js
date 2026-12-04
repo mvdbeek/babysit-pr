@@ -2363,6 +2363,26 @@
         );
       menu.push(directory);
     }
+    // A worker's babysit-bwrap binds its rootless Docker socket at a launch: a restart.
+    if (grantable && worker && agent.docker_grant && typeof agent.docker === "boolean") {
+      const enabled = !agent.docker;
+      const docker = button(
+        "docker-grant",
+        enabled ? "Grant Docker…" : "Revoke Docker…",
+        "ws-move",
+        enabled ? `Grant Docker access to ${name}` : `Revoke Docker access from ${name}`,
+        enabled
+          ? "Restart this idle worker session with access to the worker's rootless Docker"
+          : "Restart this idle worker session without Docker",
+      );
+      docker.onclick = () =>
+        window.dashboardCredentials.grantDocker(
+          { workspace: viewer.entry.workspace, pane: agent.pane, session: agent.session },
+          `${name} on ${worker}`,
+          enabled,
+        );
+      menu.push(docker);
+    }
     buttons.push(agentMenu(agent, menu));
     const holder = node("span", undefined, "ws-live-actions");
     holder.append(...buttons);
