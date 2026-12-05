@@ -632,8 +632,12 @@ Config also depends on the worktree (`config.worktree`, `includeIf` on branch or
 dir), so new worktrees are added with `--no-checkout` and filled by a reset run inside
 them (when that reset fails, the worktree and any branch just created for it are removed
 again, so no later run reuses an empty checkout), and the dashboard removes a worktree with `--force` only after its own hardened
-status there finds no changes, untracked files or submodules, as Git's check would
-(approved blockers skip that check, as before). `safe_git` refuses either command
+status there finds no changes or untracked files, as Git's check would
+(approved blockers skip that check, as before). Git refuses any worktree holding a
+submodule; the dashboard removes one when each checked-out submodule's own hardened
+status is clean, with that submodule as its `--work-tree`, and no submodule Git
+directory under the worktree's `modules` (deinitialized ones included) has a commit,
+stash included, that none of its remote-tracking branches has. `safe_git` refuses either command
 without those flags. Every command in a checkout with its own `.git` gets that checkout
 as `--work-tree`, so a planted `core.worktree` or `core.bare` cannot send status, reset,
 switch or that clean check to another directory.

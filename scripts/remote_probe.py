@@ -34,6 +34,7 @@ import threading
 import time
 import zlib
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -303,6 +304,63 @@ def worktree_records(git, clone):
         if "worktree" in fields:
             records[fields["worktree"]] = fields
     return records
+
+
+def submodule_loss(git, path):
+    """What removing the worktree at ``path`` would lose of its submodules, or None.
+
+    Git refuses to remove any worktree holding a submodule, since the submodule's own
+    working tree and Git directory (under the worktree's ``modules``) go with it. Here
+    that is refused only when it would lose something: a submodule checkout with
+    changes or untracked files, or a submodule Git directory with commits (stashes
+    included) that none of its remote-tracking branches has. A submodule checked out at
+    another commit than the one recorded is already a change of ``path`` itself.
+    ``git(path, *args)`` runs hardened Git with ``path`` as its own work tree, as a
+    submodule's config names its work tree; it never runs Git inside a submodule on
+    the superproject's listing.
+    """
+
+    def unpushed(directory):
+        # --all includes HEAD, each branch and the stash; tags come from the remote.
+        return git(
+            directory,
+            "rev-list",
+            "-n1",
+            "--exclude=refs/tags/*",
+            "--all",
+            "--not",
+            "--remotes",
+            timeout=300,
+        )
+
+    pending = [(path, "")]
+    while pending:
+        top, prefix = pending.pop()
+        staged = git(top, "ls-files", "--stage", "-z", timeout=300, strip=False)
+        for entry in staged.split("\0"):
+            if not entry.startswith("160000 "):
+                continue
+            name = prefix + entry.split("\t", 1)[1]
+            checkout = os.path.join(path, name)
+            # Not checked out (or swapped for a link, a change of its parent): nothing here.
+            if os.path.islink(checkout) or not os.path.lexists(os.path.join(checkout, ".git")):
+                continue
+            if git(
+                checkout, "status", "--porcelain", "-z", "--untracked-files=normal", timeout=300
+            ):
+                return f"submodule {name} has uncommitted changes or untracked files"
+            if unpushed(checkout):
+                return f"submodule {name} has commits no remote has"
+            pending.append((checkout, name + "/"))
+    # Submodules no longer checked out keep their Git directories here too.
+    modules = git(path, "rev-parse", "--path-format=absolute", "--git-path", "modules")
+    for directory, children, files in os.walk(modules):
+        if "HEAD" in files and "objects" in children:
+            if unpushed(directory):
+                name = os.path.relpath(directory, modules).replace(f"{os.sep}modules{os.sep}", "/")
+                return f"submodule {name} has commits no remote has"
+            children[:] = ["modules"] if "modules" in children else []
+    return None
 
 
 def removal_flags(fields):
@@ -1495,21 +1553,22 @@ def _host_run(argv, timeout, env=None, text=True, pass_fds=()):
     return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
 
 
-# Overrides by repository path, read once per probe run.
-_guards: dict[str, list[str]] = {}
+# Overrides by repository path, and whether its work tree is named, read once per probe run.
+_guards: dict[tuple[str, bool], list[str]] = {}
 
 
-def host_guard(path, timeout=60, cache=_guards):
+def host_guard(path, timeout=60, cache=_guards, work_tree=False):
     """``-c`` overrides for the programs ``path``'s own config could name.
 
     Attributes (``.gitattributes``, ``.git/info/attributes``) pick a filter driver by
     name, so blanking every driver the config defines covers them all, git-lfs's
     included: git-lfs, and the extensions and transfer agents it would run, never
-    starts. ``core.worktree`` would point Git at another directory and is refused.
+    starts. ``core.worktree`` would point Git at another directory and is refused,
+    unless the caller names the ``work_tree`` itself, as a submodule's Git needs.
     A long-lived caller passes a fresh ``cache``, since a checkout's config can change.
     """
     key = str(path)
-    if key not in cache:
+    if (key, work_tree) not in cache:
         result = _host_run(
             [*HOST_GIT, "-C", key, "config", "-z", "--get-regexp", r"^filter\.|^core\.worktree$"],
             timeout,
@@ -1519,37 +1578,45 @@ def host_guard(path, timeout=60, cache=_guards):
         drivers: dict[str, None] = {}  # Ordered, without repeats.
         for entry in result.stdout.split("\0"):
             name = entry.split("\n", 1)[0]
-            if name == "core.worktree":
+            if name == "core.worktree" and not work_tree:
                 raise ValueError("core.worktree points Git at another directory; not read")
             if name.startswith("filter.") and name.count(".") >= 2:
                 drivers[name[len("filter.") : name.rindex(".")]] = None
         if any("=" in driver for driver in drivers):
             raise ValueError("A filter driver's name cannot be overridden; not read")
-        cache[key] = [
+        cache[key, work_tree] = [
             arg
             for driver in drivers
             for setting in ("clean=", "smudge=", "process=", "required=false")
             for arg in ("-c", f"filter.{driver}.{setting}")
         ]
-    return cache[key]
+    return cache[key, work_tree]
 
 
-def host_argv(path, args, options=(), cache=_guards):
-    """The hardened Git command line for ``args`` in ``path``, after Git ``options``."""
+def host_argv(path, args, options=(), cache=_guards, work_tree=False):
+    """The hardened Git command line for ``args`` in ``path``, after Git ``options``.
+
+    With ``work_tree``, ``path`` is Git's work tree whatever its config names, as a
+    submodule's config names its own.
+    """
     command = next((arg for arg in args if not arg.startswith("-")), None)
     # Looking into a submodule's working tree would run Git there, under its own
     # filters; a new commit checked out in it still shows.
     if command in SUBMODULE_READS:
         at = args.index(command) + 1
         args = (*args[:at], "--ignore-submodules=dirty", *args[at:])
-    return [*HOST_GIT, *options, *host_guard(path, cache=cache), "-C", str(path), *args]
+    if work_tree:
+        options = (*options, f"--work-tree={os.path.abspath(path)}")
+    guard = host_guard(path, cache=cache, work_tree=work_tree)
+    return [*HOST_GIT, *options, *guard, "-C", str(path), *args]
 
 
-def host_git(path, *args, timeout=60, strip=True, env=None, pass_fds=()):
+def host_git(path, *args, timeout=60, strip=True, env=None, pass_fds=(), work_tree=False):
     """Git in one checkout on the machine this probe runs on, hardened and non-interactive.
-    ``pass_fds`` stay open for it, as ``/dev/fd/<n>`` paths name them."""
+    ``pass_fds`` stay open for it, as ``/dev/fd/<n>`` paths name them. ``work_tree`` as
+    ``host_argv`` takes it."""
     options = {"pass_fds": pass_fds} if pass_fds else {}
-    result = _host_run(host_argv(path, args), timeout, env, **options)
+    result = _host_run(host_argv(path, args, work_tree=work_tree), timeout, env, **options)
     if result.returncode:
         raise ValueError((result.stderr or result.stdout or "Git failed")[-4000:].strip())
     return result.stdout.strip() if strip else result.stdout
@@ -3081,12 +3148,9 @@ def _host_remove(root, path, force, branch, safe):
                 path, "status", "--porcelain", "-z", "--untracked-files=normal", timeout=300
             ):
                 raise ValueError(f"{path} has uncommitted changes or untracked files; kept")
-            modules = host_git(path, "rev-parse", "--path-format=absolute", "--git-path", "modules")
-            staged = host_git(path, "ls-files", "--stage", "-z", timeout=300, strip=False)
-            if os.path.isdir(modules) or any(
-                entry.startswith("160000 ") for entry in staged.split("\0")
-            ):
-                raise ValueError(f"{path} contains submodules; kept")
+            loss = submodule_loss(partial(host_git, work_tree=True), path)
+            if loss:
+                raise ValueError(f"{path}: {loss}; kept")
         # Git's own recursive delete goes by path, so a directory swapped for a symlink
         # meanwhile would be followed out of the tree; this one never follows one. Git
         # then only drops the registration of a tree already gone.

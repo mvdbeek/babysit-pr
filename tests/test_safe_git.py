@@ -328,7 +328,7 @@ def test_host_git_works_in_the_checkout_whatever_core_worktree_names(planted, tm
     assert not marker.exists()
 
 
-def test_worktree_removal_keeps_a_worktree_holding_submodules(planted, tmp_path):
+def test_worktree_removal_takes_submodules_only_when_nothing_of_theirs_is_lost(planted, tmp_path):
     clone, marker, git = planted
     path = linked(planted, "topic")
     sub = tmp_path / "sub"
@@ -341,12 +341,32 @@ def test_worktree_removal_keeps_a_worktree_holding_submodules(planted, tmp_path)
         git, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), "sub", cwd=path
     )
     quiet(git, "commit", "-q", "-m", "submodule", cwd=path)
+    checkout = path / "sub"
     marker.unlink(missing_ok=True)
     row = {"remove_worktree": True, "path": str(path), "repo_root": str(clone)}
-    with pytest.raises(ValueError, match="submodules"):
+    (checkout / "new.txt").write_text("untracked\n")
+    with pytest.raises(ValueError, match="submodule sub has uncommitted changes"):
+        remove(row, force=False)
+    (checkout / "new.txt").unlink()
+    # A commit only the submodule has, even once its checkout is back where it was.
+    commit = ["-c", "user.name=F", "-c", "user.email=f@e.test", "commit", "-q", "--allow-empty"]
+    quiet(git, "switch", "-q", "-c", "local", cwd=checkout)
+    quiet(git, *commit, "-m", "local", cwd=checkout)
+    quiet(git, "switch", "-q", "--detach", "HEAD~", cwd=checkout)
+    with pytest.raises(ValueError, match="submodule sub has commits no remote has"):
+        remove(row, force=False)
+    quiet(git, "branch", "-q", "-D", "local", cwd=checkout)
+    assert not marker.exists()
+    # Its Git directory outlives a deinit, and with it a stash.
+    (checkout / "stashed.txt").write_text("stashed\n")
+    quiet(git, "-c", "user.name=F", "-c", "user.email=f@e.test", "stash", "-u", "-q", cwd=checkout)
+    quiet(git, "submodule", "deinit", "-q", "sub", cwd=path)
+    marker.unlink(missing_ok=True)  # The fixture's deinit ran the planted clean filter.
+    with pytest.raises(ValueError, match="submodule sub has commits no remote has"):
         remove(row, force=False)
     assert path.exists()
-    remove(row, force=True)
+    quiet(git, "--git-dir", str(clone / ".git/worktrees/topic/modules/sub"), "stash", "drop", "-q")
+    remove(row, force=False)
     assert not path.exists()
     assert not marker.exists()
 

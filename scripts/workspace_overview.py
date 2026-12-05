@@ -2054,17 +2054,14 @@ class WorkspaceOverview:
         if not force:
             # Git's own clean check runs `git status` in that worktree under config the
             # clone's listing never saw, so the same check runs hardened here and Git is
-            # told to skip its own. It refuses what Git refuses: tracked changes and
-            # untracked files (ignored ones go), and any submodule.
+            # told to skip its own. It refuses tracked changes and untracked files (ignored
+            # ones go), and submodules only where something of theirs would be lost.
             path = row["path"]
             if git(path, "status", "--porcelain", "-z", "--untracked-files=normal", timeout=300):
                 raise ValueError(f"{path} has uncommitted changes or untracked files; kept")
-            modules = git(path, "rev-parse", "--path-format=absolute", "--git-path", "modules")
-            staged = git(path, "ls-files", "--stage", "-z", timeout=300, strip=False)
-            if Path(modules).is_dir() or any(
-                entry.startswith("160000 ") for entry in staged.split("\0")
-            ):
-                raise ValueError(f"{path} contains submodules; kept")
+            loss = remote_probe.submodule_loss(git, path)
+            if loss:
+                raise ValueError(f"{path}: {loss}; kept")
         git(row["repo_root"], "worktree", "remove", *flags, row["path"], timeout=300)
         self.remove_scratch(job, index, steps, remote_probe.remove_scratch(real))
 
