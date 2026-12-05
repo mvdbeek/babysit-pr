@@ -249,7 +249,8 @@ user step installs a daily systemd user timer, `babysit-housekeeping.timer`, whi
 - **Unused caches.** It removes a whole cache that no launch has used for 30 days, or
   whose agent configuration is gone. It never removes the cache of a running sandbox.
 - **Tool caches.** Once a week it runs `uv cache prune`, `npm cache verify`,
-  `pnpm store prune` and the shared conda's `conda clean --all` in each cache. Each runs in a bubblewrap sandbox that can write
+  `pnpm store prune` and `conda clean --all` in each cache, the last with the shared
+  tool conda or, without one, a conda an agent installed in a scratch directory. Each runs in a bubblewrap sandbox that can write
   only that cache, since agents wrote what these tools read.
 
 After each run it writes `~/.local/state/babysit-pr/disk-usage.json`. That report
@@ -359,6 +360,11 @@ for example:
 - In a Galaxy checkout, the virtualenv is `$GALAXY_VIRTUAL_ENV`, not `.venv`: activate
   it with `. "$GALAXY_VIRTUAL_ENV/bin/activate"`, and run `make` with
   `VENV="$GALAXY_VIRTUAL_ENV"`.
+- Elsewhere, make a project's environment with a bare `uv venv` or `uv sync`, never
+  `uv venv .venv`: uv puts it at `$UV_PROJECT_ENVIRONMENT`, in scratch, and
+  hard-links it from the uv cache. Activate it with
+  `. "$UV_PROJECT_ENVIRONMENT/bin/activate"`. A `.venv` in the checkout is a full copy.
+  Leave `UV_CACHE_DIR` and `UV_PYTHON_INSTALL_DIR` as the sandbox sets them.
 - Run containers with `docker run --rm` unless you need the stopped container, and
   label images you build and want to keep with `--label keep`.
 ```

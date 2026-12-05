@@ -621,8 +621,11 @@ for name in PATH HOME TERM LANG USER ${env_pass[@]+"${env_pass[@]}"}; do
   fi
 done
 # Last, so no --env-pass name can point an agent at host caches or another configuration.
-# uv's tools go in the cache too: their defaults, ~/.local/share/uv/tools and
-# ~/.local/bin, are bound read-only above, and uvx fails when it cannot create the first.
+# uv's tools and Pythons go in the cache too: their defaults, ~/.local/share/uv/tools,
+# ~/.local/share/uv/python and ~/.local/bin, are bound read-only above, and uvx and
+# `uv python install` fail when they cannot create them. Agents then pointed both
+# UV_PYTHON_INSTALL_DIR and UV_CACHE_DIR into their scratch directory, a private uv
+# cache per checkout.
 # Planemo's workspace (~/.planemo by default) holds its Galaxy mirror and virtualenv; in
 # the empty home every launch would clone Galaxy again. Planemo and Galaxy share one
 # conda (~/miniconda3 and <tool_dependency_dir>/_conda by default): its tool environments
@@ -631,6 +634,7 @@ done
 # environment (the cache and the scratch directories are in one bind).
 argv+=(--setenv XDG_CACHE_HOME "$cache" --setenv UV_CACHE_DIR "$cache/uv"
   --setenv UV_TOOL_DIR "$cache/uv-tools" --setenv UV_TOOL_BIN_DIR "$cache/uv-tools-bin"
+  --setenv UV_PYTHON_INSTALL_DIR "$cache/uv-python" --setenv UV_PYTHON_BIN_DIR "$cache/uv-tools-bin"
   --setenv PIP_CACHE_DIR "$cache/pip" --setenv npm_config_cache "$cache/npm"
   --setenv PLAYWRIGHT_BROWSERS_PATH "$cache/ms-playwright"
   --setenv PLANEMO_GLOBAL_WORKSPACE "$cache/planemo"
@@ -638,9 +642,15 @@ argv+=(--setenv XDG_CACHE_HOME "$cache" --setenv UV_CACHE_DIR "$cache/uv"
   --setenv PLANEMO_CONDA_PREFIX "$cache/tool-conda"
   --setenv GALAXY_CONFIG_CONDA_PREFIX "$cache/tool-conda"
   --setenv BABYSIT_ARTIFACT_DIR "$cache/artifacts")
-# Galaxy makes its environment wherever GALAXY_VIRTUAL_ENV says (scripts/common_startup.sh).
+# The checkout's Python environments go in its scratch directory, where uv hard-links
+# them into the uv cache (see scratch_id above); in the checkout uv copies every file.
+# Galaxy makes its environment wherever GALAXY_VIRTUAL_ENV says (scripts/common_startup.sh),
+# `uv venv`, `uv sync` and `uv run` use UV_PROJECT_ENVIRONMENT, and tox puts its
+# environments in TOX_WORK_DIR instead of the checkout's .tox.
 [[ -z $scratch_id ]] || argv+=(--setenv BABYSIT_SCRATCH "$cache/scratch/$scratch_id"
-  --setenv GALAXY_VIRTUAL_ENV "$cache/scratch/$scratch_id/galaxy-venv")
+  --setenv GALAXY_VIRTUAL_ENV "$cache/scratch/$scratch_id/galaxy-venv"
+  --setenv UV_PROJECT_ENVIRONMENT "$cache/scratch/$scratch_id/venv"
+  --setenv TOX_WORK_DIR "$cache/scratch/$scratch_id/tox")
 [[ -z $other_agent ]] || argv+=(--setenv PATH "/tmp/babysit-bin:${PATH:-/usr/bin:/bin}")
 [[ -z $config_var ]] || argv+=(--setenv "$config_var" "$config_dir")
 ((!gpg)) || argv+=(--setenv GNUPGHOME "$gnupghome")

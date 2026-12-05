@@ -14,8 +14,8 @@ outside every sandbox:
   data in $XDG_CACHE_HOME, the one place that outlived their session before scratch did.
 - A cache no launch used for STALE_CACHE, or whose agent configuration is gone, goes.
   A cache a running sandbox uses never does.
-- Once a week each remaining cache's uv, npm and pnpm caches are pruned by their own
-  tools, run in a sandbox that can write only that cache: what they read there was
+- Once a week each remaining cache's uv, npm, pnpm and conda caches are pruned by their
+  own tools (conda's by the shared tool conda, or one an agent installed in scratch), run in a sandbox that can write only that cache: what they read there was
   written by agents.
 
 Then it writes remote_probe.DISK_REPORT, which the dashboard shows for the machine: the
@@ -344,6 +344,19 @@ def confined(home, cache, argv, path):
     return [*wrapped, "--", *argv]
 
 
+def cache_conda(cache):
+    """A conda that can clean ``cache``'s shared package cache: the shared tool conda, or
+    else one an agent installed in a scratch directory. Every conda takes its packages
+    from that one cache (CONDA_PKGS_DIRS), so any of them can clean it; without one it
+    would never be cleaned."""
+    candidates = [os.path.join(cache, "tool-conda/bin/conda")]
+    candidates += sorted(glob.glob(os.path.join(glob.escape(cache), "scratch/*/*/bin/conda")))
+    for candidate in candidates:
+        if os.path.isfile(candidate) and not os.path.islink(candidate):
+            return candidate
+    return candidates[0]
+
+
 def prune_tools(run, root, home, state):
     """Each cache's uv, npm, pnpm and conda caches, by their own tools, once every
     TOOLS_EVERY. conda drops tarballs and the packages no environment links."""
@@ -364,7 +377,7 @@ def prune_tools(run, root, home, state):
             ("uv", ["uv", "cache", "prune"]),
             ("npm", ["npm", "cache", "verify"]),
             (".pnpm-store", ["pnpm", "store", "prune", "--store-dir", f"{cache}/.pnpm-store"]),
-            ("conda-pkgs", [f"{cache}/tool-conda/bin/conda", "clean", "--all", "--yes"]),
+            ("conda-pkgs", [cache_conda(cache), "clean", "--all", "--yes"]),
         )
         for folder, argv in commands:
             target = os.path.join(cache, folder)
