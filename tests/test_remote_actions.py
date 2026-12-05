@@ -367,6 +367,22 @@ def test_remove_runs_the_hardened_clean_check_unless_forced(clone):
     assert not topic.exists() and "topic" not in branches(clone)
 
 
+def test_remove_takes_a_clean_pushed_submodule_and_keeps_one_with_changes(clone, tmp_path):
+    topic = clone.parent / "worktrees" / "repo" / "topic"
+    sub = tmp_path / "sub"
+    make_clone(sub, [])
+    git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), "s", cwd=topic)
+    git("commit", "-q", "-m", "submodule", cwd=topic)
+    (topic / "s" / "new.txt").write_text("untracked")
+    with pytest.raises(ValueError, match="submodule s has uncommitted changes .*; kept"):
+        remote_probe._host_remove(str(clone), str(topic), False, "topic", True)
+    assert (topic / "s" / "new.txt").exists()
+    (topic / "s" / "new.txt").unlink()
+    done = remote_probe._host_remove(str(clone), str(topic), False, "topic", True)
+    assert done["worktree"] == "removed" and not topic.exists()
+    assert not (clone / ".git" / "worktrees" / "topic").exists()
+
+
 def test_remove_deletes_the_tree_without_following_symlinks_then_unregisters_it(
     clone, tmp_path, monkeypatch
 ):
