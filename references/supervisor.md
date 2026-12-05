@@ -348,8 +348,10 @@ exported into the empty home) and `~/.cache/babysit-sandbox/<hash of the enabled
 grants>`, a cache used only by sandboxed agents with those grants, whatever their
 account or harness (`XDG_CACHE_HOME`, `UV_CACHE_DIR`, `PIP_CACHE_DIR`,
 `npm_config_cache`, `PLAYWRIGHT_BROWSERS_PATH`). uv's tools go there too
-(`UV_TOOL_DIR`, `UV_TOOL_BIN_DIR`): their defaults lie under the read-only
-`~/.local`, where `uvx` fails. The executables `uv tool install` links are not on
+(`UV_TOOL_DIR`, `UV_TOOL_BIN_DIR`), and so do the Pythons `uv python install`
+fetches (`UV_PYTHON_INSTALL_DIR`, `uv-python`, with their executables in
+`uv-tools-bin`): their defaults lie under the read-only `~/.local`, where `uvx` and
+`uv python install` fail. The executables `uv tool install` links are not on
 `PATH`; uv prints where they are. So does planemo's workspace
 (`PLANEMO_GLOBAL_WORKSPACE`, `~/.planemo` by default), which holds its Galaxy mirror
 and virtualenv; in the empty home each launch would clone Galaxy again. Housekeeping
@@ -488,10 +490,16 @@ directory of the checkout the launch works in, at
 cleanup removes it with the checkout, and the worker's housekeeping removes it once the
 checkout is gone. Data kept anywhere else in the cache is removed after 7 days without a
 change, unless it is a known tool cache (see the worker setup's disk housekeeping).
-Galaxy creates its virtualenv at `$GALAXY_VIRTUAL_ENV`, `$BABYSIT_SCRATCH/galaxy-venv`.
-Like the uv cache, that path is inside the cache's bind, so uv hard-links packages
-into it. A `.venv` in the checkout is a separate bind, so the link fails with `EXDEV`
-and uv copies every file instead, about 1.6 GiB per Galaxy checkout. Scratch, like the
+Python environments go there too: Galaxy creates its virtualenv at
+`$GALAXY_VIRTUAL_ENV`, `$BABYSIT_SCRATCH/galaxy-venv`; `uv venv`, `uv sync` and
+`uv run` use `$UV_PROJECT_ENVIRONMENT`, `$BABYSIT_SCRATCH/venv`; and tox puts its
+environments in `$TOX_WORK_DIR`, `$BABYSIT_SCRATCH/tox`, instead of the checkout's
+`.tox`. Like the uv cache, these paths are inside the cache's bind, so uv hard-links
+packages into them. A `.venv` or `.tox` in the checkout is a separate bind, so the link
+fails with `EXDEV` and uv copies every file instead, about 1.2 to 1.6 GiB per Galaxy
+environment. All uv projects in one checkout share `$UV_PROJECT_ENVIRONMENT`, and all
+tox configurations share `$TOX_WORK_DIR`, which recreates an environment whose
+configuration changed. Scratch, like the
 rest of the cache, is separate for each set of grants: after Docker is turned on or off
 for a checkout, a launch sees a new, empty scratch directory.
 The artifact directory inherits the cache's agent configuration and grant separation:

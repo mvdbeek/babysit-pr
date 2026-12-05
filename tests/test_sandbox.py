@@ -596,6 +596,8 @@ def test_wrapper_denies_by_default_and_binds_only_the_grants(checkout, tmp_path)
         "UV_CACHE_DIR": f"{cache}/uv",
         "UV_TOOL_DIR": f"{cache}/uv-tools",
         "UV_TOOL_BIN_DIR": f"{cache}/uv-tools-bin",
+        "UV_PYTHON_INSTALL_DIR": f"{cache}/uv-python",
+        "UV_PYTHON_BIN_DIR": f"{cache}/uv-tools-bin",
         "PIP_CACHE_DIR": f"{cache}/pip",
         "npm_config_cache": f"{cache}/npm",
         "PLAYWRIGHT_BROWSERS_PATH": f"{cache}/ms-playwright",
@@ -606,6 +608,8 @@ def test_wrapper_denies_by_default_and_binds_only_the_grants(checkout, tmp_path)
         "BABYSIT_ARTIFACT_DIR": f"{cache}/artifacts",
         "BABYSIT_SCRATCH": f"{cache}/scratch/{scratch_id(worktree)}",
         "GALAXY_VIRTUAL_ENV": f"{cache}/scratch/{scratch_id(worktree)}/galaxy-venv",
+        "UV_PROJECT_ENVIRONMENT": f"{cache}/scratch/{scratch_id(worktree)}/venv",
+        "TOX_WORK_DIR": f"{cache}/scratch/{scratch_id(worktree)}/tox",
         "CLAUDE_CONFIG_DIR": str(account),
     }
     assert not any("docker" in word for word in argv)
@@ -1841,6 +1845,9 @@ def test_the_checkout_gets_a_scratch_directory_in_its_cache(checkout, tmp_path):
     env = dict(pairs(argv, "--setenv"))
     assert env["BABYSIT_SCRATCH"] == scratch
     assert env["GALAXY_VIRTUAL_ENV"] == f"{scratch}/galaxy-venv"
+    # uv and tox environments too, beside the uv cache they hard-link into.
+    assert env["UV_PROJECT_ENVIRONMENT"] == f"{scratch}/venv"
+    assert env["TOX_WORK_DIR"] == f"{scratch}/tox"
     # The same checkout from a subdirectory; none when working outside every grant.
     (worktree / "lib").mkdir()
     again = printed(worktree / "lib", environment(home), f"--add-dirs={worktree}", "true")
@@ -1849,6 +1856,7 @@ def test_the_checkout_gets_a_scratch_directory_in_its_cache(checkout, tmp_path):
     elsewhere.mkdir()
     outside = printed(elsewhere, environment(home), f"--add-dirs={worktree}", "true")
     assert "BABYSIT_SCRATCH" not in dict(pairs(outside, "--setenv"))
+    assert "UV_PROJECT_ENVIRONMENT" not in dict(pairs(outside, "--setenv"))
     assert not any("/scratch/" in word for word in outside)
 
 

@@ -279,6 +279,27 @@ def test_the_shared_conda_cleans_its_package_cache(home, tmp_path, monkeypatch):
     assert f"--setenv CONDA_PKGS_DIRS {path / 'conda-pkgs'}" in sandboxed
 
 
+def test_a_conda_in_scratch_cleans_the_package_cache_without_the_tool_conda(
+    home, tmp_path, monkeypatch
+):
+    (home / ".local/state/babysit-pr/housekeeping.json").unlink()
+    path = cache(home, "a" * 16, "-", time.time())
+    (path / "conda-pkgs").mkdir()
+    installed = path / "scratch/0123456789abcdef/miniconda3/bin"
+    installed.mkdir(parents=True)
+    calls = tmp_path / "calls"
+    fake(
+        tmp_path / "bin",
+        "bwrap",
+        f'echo "bwrap $*" >> "{calls}"\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"',
+    )
+    fake(installed, "conda", f'echo "$0 $*" >> "{calls}"')
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:/usr/bin:/bin")
+    housekeeping.main(["--src", str(tmp_path / "src")])
+    _, pruned = calls.read_text().splitlines()
+    assert pruned == f"{installed / 'conda'} clean --all --yes"
+
+
 def test_the_report_lists_the_largest_checkouts(home, tmp_path):
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
     src = tmp_path / "src"
