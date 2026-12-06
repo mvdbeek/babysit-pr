@@ -593,7 +593,7 @@ def main(argv):
         server.bind(listen)
         server.listen()
         server.settimeout(1)
-        if credential_run and not launch["docker"]:
+        if credential_run:
             panes = [
                 pane
                 for pane in (

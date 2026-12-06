@@ -602,8 +602,6 @@ def grant_credential(request, home, auth_home, minutes, read, notice):
             info, procs, state, proc = agent_docker.inspect(target)
             if (info.get("agent_session") or {}).get("value") != session:
                 raise ValueError("The agent changed; refresh")
-            if agent_docker.has_access(proc["pid"]):
-                raise ValueError("Turn off this agent's Docker access before granting a credential")
             data = read()
             path = host_credentials.stage(auth_home, data, minutes, pane, session)
             host_credentials.watch(auth_home, pane_session)

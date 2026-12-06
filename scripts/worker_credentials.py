@@ -24,7 +24,7 @@ GRANT_ID = re.compile(r"[0-9a-f]{32}")
 RUN_ID = re.compile(r"[A-Za-z0-9]{10}")
 UNAVAILABLE = (
     "Could not grant access to this session. Make sure the Linux worker is up to date, "
-    "then quit the agent and resume the conversation in a sandbox with Docker access off. "
+    "then quit the agent and resume the conversation in a fresh sandbox. "
     "Try granting the credential again."
 )
 

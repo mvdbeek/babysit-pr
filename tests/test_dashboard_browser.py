@@ -6596,6 +6596,7 @@ def test_grant_temporary_credential_to_a_worker_session(
     expect(dialog).to_contain_text("Grant access to Claude in w1:p2 on mini.")
     duration = dialog.get_by_label("Expires after (minutes)")
     expect(duration).to_have_value("5")
+    expect(dialog.locator("#credential-grant-docker")).to_be_hidden()
     duration.fill("75")
     assert not grants
     dialog.get_by_role("button", name="Grant access").click()
@@ -6614,6 +6615,7 @@ def test_grant_credential_to_a_safehouse_agent_on_this_mac(page, dashboard_site,
             "status": "idle",
             "session": "s1",
             "credential_grant": True,
+            "docker": True,
         }
     ]
     grants = []
@@ -6641,6 +6643,8 @@ def test_grant_credential_to_a_safehouse_agent_on_this_mac(page, dashboard_site,
     expect(dialog).to_contain_text(
         "Grant access to Codex in w1:p2. The idle agent restarts in its pane to receive it."
     )
+    # Docker access no longer blocks a grant; the dialog says what it gives away.
+    expect(dialog.locator("#credential-grant-docker")).to_be_visible()
     dialog.get_by_role("button", name="Grant access").click()
     expect(dialog.get_by_role("status")).to_have_text("Access granted to w1:p2 for 5 minutes.")
     assert grants == [

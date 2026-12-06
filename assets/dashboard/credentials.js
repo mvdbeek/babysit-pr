@@ -206,11 +206,12 @@
       dockerDialog.showModal();
       dockerSubmit.focus();
     },
-    async grant(recipient, label, restarts = false) {
+    async grant(recipient, label, restarts = false, docker = false) {
       target = recipient;
       restarting = restarts;
       grantForm.hidden = true;
       grantForm.reset();
+      byId("grant-docker").hidden = !docker;
       byId("grant-target").textContent = restarts
         ? `Grant access to ${label}. The idle agent restarts in its pane to receive it.`
         : `Grant access to ${label}.`;

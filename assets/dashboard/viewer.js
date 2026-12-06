@@ -2345,6 +2345,7 @@
           { workspace: viewer.entry.workspace, pane: agent.pane, session: agent.session },
           worker ? `${name} on ${worker}` : name,
           !worker,
+          agent.docker === true,
         );
       menu.push(grant);
     }
