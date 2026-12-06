@@ -6596,7 +6596,7 @@ def test_grant_temporary_credential_to_a_worker_session(
     expect(dialog).to_contain_text("Grant access to Claude in w1:p2 on mini.")
     duration = dialog.get_by_label("Expires after (minutes)")
     expect(duration).to_have_value("5")
-    expect(dialog).not_to_contain_text("This agent has Docker access")
+    expect(dialog.locator("#credential-grant-docker")).to_be_hidden()
     duration.fill("75")
     assert not grants
     dialog.get_by_role("button", name="Grant access").click()
