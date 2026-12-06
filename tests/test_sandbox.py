@@ -681,7 +681,8 @@ def test_worker_credential_files_are_bound_read_only_per_launch(checkout):
         env["XDG_RUNTIME_DIR"] = runtime
         with socket.socket(socket.AF_UNIX) as listener:
             listener.bind(str(Path(runtime) / "docker.sock"))
-            assert all(dest != target for _, dest in mounts("--enable=docker"))
+            # Docker gives up the filesystem boundary anyway; the grant stays available.
+            assert any(dest == target for _, dest in mounts("--enable=docker"))
 
 
 @fd_bash

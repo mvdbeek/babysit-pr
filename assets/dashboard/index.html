@@ -377,6 +377,10 @@
           The worker removes the credential file when the grant expires. The session can still keep
           a copy once it reads the file.
         </p>
+        <p id="credential-grant-docker" class="notifications-caption" hidden>
+          This agent has Docker access. A container can mount files outside its sandbox, so it can
+          keep or pass on the credential after the grant expires.
+        </p>
         <div class="settings-actions">
           <button type="submit">Grant access</button>
         </div>

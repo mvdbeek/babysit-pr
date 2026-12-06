@@ -474,7 +474,7 @@ if [[ -f $home/.config/babysit-pr/worker.json && -n $config_var ]]; then
   agent=claude
   [[ $config_var == CLAUDE_CONFIG_DIR ]] || agent=codex
   credential_args=()
-  if ((!docker)) && { [[ -n ${HC_TERMINAL_ID:-} ]] || [[ ${HERDR_ENV:-} == 1 && -n ${HERDR_PANE_ID:-} ]]; }; then
+  if [[ -n ${HC_TERMINAL_ID:-} ]] || [[ ${HERDR_ENV:-} == 1 && -n ${HERDR_PANE_ID:-} ]]; then
     credential_dir=$credential_root/${run##*/}
     credential_args=(--credentials="${run##*/}")
   fi

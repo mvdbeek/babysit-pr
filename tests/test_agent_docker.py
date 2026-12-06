@@ -554,15 +554,25 @@ def test_a_credential_grant_drops_the_previous_grant_of_a_restarted_launch(
     assert command.count("credential-grants") == 1
 
 
-@pytest.mark.parametrize("problem", ["docker", "read", "working", "unrecorded"])
+def test_a_credential_grant_keeps_the_agents_docker_access(credential_rig, tmp_path):
+    rig = credential_rig
+    rig.procs["foreground_processes"][0]["argv"].insert(2, "--enable=docker")
+    rig.access = True
+    assert credential_grant(rig, tmp_path) == {"pane": "w1:p1", "warning": None}
+    (credential,) = (tmp_path / "auth").glob("credential-grants/*/credential")
+    command = rig.calls[-1][-1]
+    assert "--enable=docker" in command
+    assert f"--add-dirs-ro={credential.parent} -- {rig.kind} " in command
+    assert rig.access
+
+
+@pytest.mark.parametrize("problem", ["read", "working", "unrecorded"])
 def test_a_refused_credential_grant_leaves_the_agent_and_no_file(
     credential_rig, tmp_path, monkeypatch, problem
 ):
     rig = credential_rig
     read = lambda: b"fixture-secret"  # noqa: E731
-    if problem == "docker":
-        rig.access = True
-    elif problem == "read":
+    if problem == "read":
 
         def read():
             raise ValueError("Could not read the gopass entry on the dashboard host")

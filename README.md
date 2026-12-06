@@ -772,7 +772,8 @@ contents. The worker removes the file after expiry, when it sees a different
 conversation in that launch, or when the sandbox exits. A process that has already
 read the file can keep a copy. The worker account and processes with equivalent host
 access can also reach it. This requires a fresh sandboxed launch on an updated Linux
-worker. A launch with Docker access cannot receive a grant.
+worker. A launch with Docker access can receive a grant too, and the dialog warns that
+its containers can reach the file outside the sandbox and keep a copy past expiry.
 
 An agent on this Mac can receive a grant too. Seatbelt fixes what a Safehouse sandbox
 may read when it starts, so **Grant credential…** quits the idle agent and resumes its
@@ -781,7 +782,7 @@ under `credential-grants/` in the auth home, which no other sandbox can read. Th
 resumed session's first prompt gives the path and the same handling instructions. The
 existing restart checks apply: the agent must be idle, with no unsent draft, no
 watcher or exit watch that owns it, and only launch options the restart can preserve.
-Docker access must be off. The dashboard checks the agent's own sandbox for read access
+Docker access is kept as it was, with the same warning. The dashboard checks the agent's own sandbox for read access
 and warns if it cannot confirm it. It removes the file when the grant expires, or once
 the pane runs another conversation, checking every 15 seconds. It also removes expired
 grants after it restarts. A later Docker restart drops the old grant from the
