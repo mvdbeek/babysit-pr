@@ -91,9 +91,12 @@ OPEN_TOOLS = 500
 MAX_PROMPTS = 100
 # Bumped whenever parsing changes what an entry holds: a saved transcript is parsed again
 # when it is next opened or has grown, and stays as it was parsed once its file is gone.
-PARSER = 3
+PARSER = 4
 # Claude Code's own notices between turns that its terminal shows, by record subtype.
 CLAUDE_NOTICES = frozenset({"compact_boundary", "informational", "scheduled_task_fire"})
+# The fixed opening of the summary Claude Code writes when it compacts a conversation,
+# which the viewer names instead.
+COMPACT_PREAMBLE = re.compile(r"\AThis session is being continued from a previous conversation\b.*")
 # Sessions a transcript lists at most, those kept only in the store included.
 KEPT_SESSIONS = 200
 # The archiver's first sweep after the dashboard starts, how often it sweeps after that,
@@ -135,6 +138,7 @@ SESSION_TTL = 30
 SESSION_LISTINGS = 50
 block_text = remote_probe.block_text
 claude_prompt = remote_probe.claude_prompt
+SYSTEM_REMINDER = remote_probe.SYSTEM_REMINDER
 claude_text = remote_probe.claude_text
 claude_details = remote_probe.claude_details
 codex_details = remote_probe.codex_details
@@ -1164,6 +1168,21 @@ class Transcript:
                                 for q, a in answers.items()
                                 if isinstance(a, str)
                             }
+            if item.get("isCompactSummary"):
+                # What a compaction kept of the conversation before it, which Claude
+                # Code records as a user turn the developer never typed.
+                text = SYSTEM_REMINDER.sub("", claude_text(item)).strip()
+                text = COMPACT_PREAMBLE.sub("", text, count=1).strip()
+                if text:
+                    self.entries.append(
+                        {
+                            "role": "user",
+                            "kind": "compaction",
+                            "text": clip(text, MAX_TEXT),
+                            "time": when,
+                        }
+                    )
+                return
             view = claude_prompt(claude_text(item))
             if view:
                 kind, text = view
@@ -1726,6 +1745,8 @@ def entry_heading(index, entry, agent):
         who = f"Tool call {entry.get('name') or ''}".strip()
     elif role == "assistant":
         who = "Claude" if agent == "claude" else "Codex"
+    elif entry.get("kind") == "compaction":
+        who = "Compaction summary"
     else:
         who = (entry.get("kind") or "prompt").capitalize()
     when = entry.get("time")

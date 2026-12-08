@@ -1054,6 +1054,42 @@ def test_claude_codes_recaps_and_notices_between_turns_are_shown():
     ]
 
 
+def test_a_compaction_summary_is_its_own_entry_not_a_typed_prompt():
+    summary = (
+        "This session is being continued from a previous conversation that ran out of "
+        "context. The summary below covers the earlier portion of the conversation.\n\n"
+        "<system-reminder>\n<tools-used-before-summary>Bash</tools-used-before-summary>\n"
+        "</system-reminder>\nSummary:\n1. Primary Request and Intent:\n   - Fix it"
+    )
+    records = [
+        {
+            "type": "system",
+            "subtype": "compact_boundary",
+            "content": "Conversation compacted",
+            "compactMetadata": {"trigger": "auto", "preTokens": 308791},
+            "timestamp": "t1",
+        },
+        {
+            "type": "user",
+            "isCompactSummary": True,
+            "isVisibleInTranscriptOnly": True,
+            "message": {"role": "user", "content": summary},
+            "timestamp": "t2",
+        },
+    ]
+    parser = wv.Transcript("claude")
+    parser.consume(b"".join((json.dumps(r) + "\n").encode() for r in records) + prompt_line("Go"))
+    text = "Summary:\n1. Primary Request and Intent:\n   - Fix it"
+    assert parser.entries == [
+        {"role": "user", "kind": "notice", "text": "Conversation compacted", "time": "t1"},
+        {"role": "user", "kind": "compaction", "text": text, "time": "t2"},
+        {"role": "user", "kind": "prompt", "text": "Go", "time": None},
+    ]
+    # It stays searchable, and a question about the session reads what it is.
+    assert wv.search_text(parser.entries[1]) == text
+    assert wv.entry_heading(1, parser.entries[1], "claude") == "[1] Compaction summary (t2)"
+
+
 def test_a_long_transcript_keeps_its_newest_entries_and_whole_transcript_indices(monkeypatch):
     monkeypatch.setattr(wv, "MAX_ENTRIES", 10)
     tool = {"type": "tool_use", "id": "old", "name": "Bash", "input": {"command": "ls"}}
