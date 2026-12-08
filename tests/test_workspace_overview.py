@@ -1478,7 +1478,7 @@ def test_diff_and_transcript_views_read_only_listed_checkouts(server, site, monk
     for path, error in [
         ("/api/workspace-diff?key=%2Fetc", "Unknown workspace"),
         ("/api/workspace-diff?key=workspace%3Aw2", "Unknown workspace"),
-        ("/api/workspace-diff", "Supply a workspace, a workspace key or a watch"),
+        ("/api/workspace-diff", "Supply a workspace, a workspace key, a watch or a transcript"),
         (f"/api/workspace-diff?key={key}&workspace=w1", "Supply a workspace,"),
         (f"/api/workspace-diff?key={key}&watch=w1", "Supply a workspace,"),
         (f"/api/workspace-diff?key={key}&key={key}", "once"),

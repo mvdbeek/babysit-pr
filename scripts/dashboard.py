@@ -212,6 +212,7 @@ API_ROUTES = frozenset(
         "/api/session",
         "/api/settings",
         "/api/status",
+        "/api/transcript-search",
         "/api/upstream-tests",
         "/api/voice-turn",
         "/api/watch",
@@ -280,6 +281,20 @@ def worker_checkouts(home, workspace_overview):
         if machine is not None and machine.enabled:
             found.append((machine, row["path"]))
     return found
+
+
+def machine_labels(home):
+    """What a search of every transcript calls each machine, by its id ("" for this
+    one): None for this one while there are no workers, the id of a worker no longer
+    registered."""
+    try:
+        workers = machines.load(home)
+    except (OSError, ValueError):
+        workers = {}
+    here = local_label(home)
+    return lambda machine_id: (
+        here if not machine_id else getattr(workers.get(machine_id), "label", machine_id)
+    )
 
 
 def local_label(home):
@@ -1974,6 +1989,16 @@ class Handler(BaseHTTPRequestHandler):
             elif route.path == "/api/workspace-artefacts" and not route.query:
                 # Asked once per page: whether the viewer offers its Artefacts tab.
                 self.send_json(200, self.server.artefacts.status())
+            elif route.path == "/api/transcript-search":
+                query = parse_qs(route.query)
+                if set(query) != {"q"} or len(query["q"]) != 1:
+                    raise ValueError("Supply what to search for, once")
+                self.send_json(
+                    200,
+                    workspace_viewer.search_everywhere(
+                        query["q"][0], machine_labels(self.server.home)
+                    ),
+                )
             elif route.path in {
                 "/api/workspace-artefacts",
                 "/api/workspace-diff",
@@ -1984,10 +2009,19 @@ class Handler(BaseHTTPRequestHandler):
                 if any(len(values) != 1 for values in query.values()):
                     raise ValueError("Supply each parameter once")
                 single = {name: values[0] for name, values in query.items()}
-                # A herdr workspace (what Collie opens), a row of the Workspaces tab, or
-                # a watch's registered checkout, which needs no workspace.
-                if len({"workspace", "key", "watch"} & set(single)) != 1:
-                    raise ValueError("Supply a workspace, a workspace key or a watch")
+                # A herdr workspace (what Collie opens), a row of the Workspaces tab, a
+                # watch's registered checkout, which needs no workspace, or one session
+                # a search of every transcript found, by its ID in the store.
+                if len({"workspace", "key", "watch", "transcript"} & set(single)) != 1:
+                    raise ValueError("Supply a workspace, a workspace key, a watch or a transcript")
+                kept = None
+                if "transcript" in single:
+                    if route.path not in {"/api/workspace-transcript", "/api/workspace-search"}:
+                        raise ValueError("A transcript found by a search has no checkout to show")
+                    number = single.pop("transcript")
+                    if not number.isdigit():
+                        raise ValueError("Expected a transcript number")
+                    kept = int(number)
                 prefer = None
                 # A worker machine's row or workspace is read there, through its probe;
                 # the machine comes from the inventory or the registry, never the client.
@@ -2010,7 +2044,9 @@ class Handler(BaseHTTPRequestHandler):
                     )
                 # Read-only views own their failure boundary, like the inventory.
                 try:
-                    if machine is not None and path is None:
+                    if kept is not None:
+                        pass  # Read from the store alone.
+                    elif machine is not None and path is None:
                         path = self.server.remote_checkout(machine, workspace_id)
                     elif path is None and route.path == "/api/workspace-diff":
                         path = self.server.workspace_checkout(workspace_id)
@@ -2036,7 +2072,9 @@ class Handler(BaseHTTPRequestHandler):
                         if set(single) != {"q"}:
                             raise ValueError("Supply what to search for, once")
                         value = (
-                            workspace_viewer.search(path, single["q"])
+                            workspace_viewer.kept_search(kept, single["q"])
+                            if kept is not None
+                            else workspace_viewer.search(path, single["q"])
                             if machine is None
                             else workspace_viewer.remote_search(
                                 self.server.home, machine, path, single["q"]
@@ -2059,7 +2097,11 @@ class Handler(BaseHTTPRequestHandler):
                                 agent_messages.running_sessions, workspace_id, machine
                             )
                         value = (
-                            workspace_viewer.transcript(
+                            workspace_viewer.kept_transcript(
+                                kept, single.get("session"), **positions
+                            )
+                            if kept is not None
+                            else workspace_viewer.transcript(
                                 path,
                                 single.get("session"),
                                 prefer=prefer,
@@ -2271,6 +2313,8 @@ class Handler(BaseHTTPRequestHandler):
                     "/upstream-tests.js": ("upstream-tests.js", "text/javascript"),
                     "/upstream-tests.css": ("upstream-tests.css", "text/css"),
                     "/tags.js": ("tags.js", "text/javascript"),
+                    "/transcript-search.js": ("transcript-search.js", "text/javascript"),
+                    "/transcript-search.css": ("transcript-search.css", "text/css"),
                     "/workspaces.js": ("workspaces.js", "text/javascript"),
                     "/workspaces.css": ("workspaces.css", "text/css"),
                     "/agents.js": ("agents.js", "text/javascript"),

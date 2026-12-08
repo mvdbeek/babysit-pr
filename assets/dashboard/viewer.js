@@ -362,14 +362,19 @@
     }
     // A pane can only be shown in a herdr workspace.
     byId("ws-view-terminal").hidden = !viewer?.entry.workspace;
+    // A session found by a search of every transcript has no checkout to show.
+    const alone = Boolean(viewer?.entry.transcript);
+    byId("ws-view-diff").hidden = alone;
     // Artefacts only where the dashboard has a share to read.
-    byId("ws-view-artefacts").hidden = !artefacts.offered();
+    byId("ws-view-artefacts").hidden = alone || !artefacts.offered();
     byId("ws-viewer").dataset.mode = viewer?.mode || "";
     terminal.reset();
   }
-  // A view names a Workspaces-tab row, a herdr workspace (anything Collie can open), or
-  // a watch, whose registered checkout is read without one.
+  // A view names a Workspaces-tab row, a herdr workspace (anything Collie can open), a
+  // watch, whose registered checkout is read without one, or one session a search of
+  // every transcript found (transcript-search.js), shown alone from the store.
   function where(target) {
+    if (target.transcript) return { transcript: target.transcript };
     if (target.key) return { key: target.key };
     return target.workspace ? { workspace: target.workspace } : { watch: target.watch };
   }
@@ -406,6 +411,7 @@
     const last = viewer?.siblings === siblings ? viewer.position : -1;
     if (mode === "terminal" && !entry.workspace) mode = "transcript";
     if (mode === "artefacts" && !artefacts.offered()) mode = "transcript";
+    if (entry.transcript) mode = "transcript";
     // An entry for one agent (the Agents tab's) starts on its session and pane.
     viewer = {
       entry,
@@ -905,12 +911,16 @@
         : "") +
       `${fork ? "Transcript" : `${agentName(data)} session ${data.session.id}`}, ` +
       `${data.total} entries, updated ${date(data.session.updated)}.` +
-      (data.session.archived
-        ? " Archived: shown as the dashboard kept it, now that its session file is no longer listed." +
-          (data.session.restorable
-            ? " Its file was kept too: resuming the session writes it back first."
-            : "")
-        : "");
+      // Found by a search of every transcript, and shown alone, from the store.
+      (data.cwd !== undefined
+        ? ` Recorded in ${data.cwd || "an unknown directory"}.` +
+          (data.session.archived ? " Shown as the dashboard last read it." : "")
+        : data.session.archived
+          ? " Archived: shown as the dashboard kept it, now that its session file is no longer listed." +
+            (data.session.restorable
+              ? " Its file was kept too: resuming the session writes it back first."
+              : "")
+          : "");
   }
   function earlierButton(data) {
     const earlier = node(
@@ -3543,10 +3553,18 @@
       typeof item?.id === "string" &&
       typeof entry === "object" &&
       entry !== null &&
-      ["id", "workspace", "key", "watch", "name", "machineLabel", "session", "pane"].every((name) =>
-        optional(entry[name]),
-      ) &&
-      Boolean(entry.workspace || entry.key || entry.watch) &&
+      [
+        "id",
+        "workspace",
+        "key",
+        "watch",
+        "transcript",
+        "name",
+        "machineLabel",
+        "session",
+        "pane",
+      ].every((name) => optional(entry[name])) &&
+      Boolean(entry.workspace || entry.key || entry.watch || entry.transcript) &&
       (entry.links === undefined || entry.links === null || Array.isArray(entry.links)) &&
       ["diff", "transcript"].includes(item.mode) &&
       [undefined, "branch", "uncommitted"].includes(item.scope) &&
@@ -3895,5 +3913,13 @@
     dialog.classList.remove("ws-viewer-docked");
     dialogHome.parent.insertBefore(dialog, dialogHome.next);
   }
-  window.workspaceViewer = { open: openViewer, buttons, listChanged, current, dock, undock };
+  window.workspaceViewer = {
+    open: openViewer,
+    buttons,
+    listChanged,
+    current,
+    dock,
+    undock,
+    docked: () => docked,
+  };
 })();

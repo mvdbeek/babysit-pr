@@ -12,6 +12,12 @@
   const ACTIONS = [
     { id: "help", label: "Show keyboard shortcuts", key: "?" },
     { id: "search", label: "Search this view", key: "/" },
+    {
+      id: "transcripts",
+      label: "Search every transcript",
+      key: "t",
+      target: "transcript-search-toggle",
+    },
     { id: "newTask", label: "New task", key: "n", target: "new-task" },
     { id: "nextView", label: "Next view", key: "]" },
     { id: "previousView", label: "Previous view", key: "[" },
@@ -133,6 +139,7 @@
   const RUN = {
     help: () => open(),
     search,
+    transcripts: () => byId("transcript-search-toggle").click(),
     newTask: () => byId("new-task").click(),
     nextView: () => step(1),
     previousView: () => step(-1),

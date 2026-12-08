@@ -1361,6 +1361,75 @@ def test_the_archive_keeps_sessions_nobody_opened_and_reads_only_what_grew(
     assert wv.transcript(checkout / "lib")["sessions"][0]["id"] == CODEX_SID
 
 
+def test_a_search_of_every_transcript_finds_each_checkout_s_and_opens_one_alone(
+    stores, monkeypatch, tmp_path
+):
+    checkout, folder, day = stores
+    monkeypatch.setenv("HOME", str(tmp_path))
+    stranger = "5f2c6f0e-3b7a-4d34-9a8f-2b8d6c1e9a10"
+    other = tmp_path / "other"
+    write_jsonl(
+        folder.parent / "other-repo" / f"{stranger}.jsonl",
+        {
+            "type": "user",
+            "sessionId": stranger,
+            "cwd": str(other),
+            "message": {"content": "A button too"},
+        },
+    )
+    wv.archive_local()
+
+    def label(machine):
+        return machine or "here"
+
+    found = wv.search_everywhere("  BUTTON ", label)
+    assert (found["query"], found["total"], found["sessions"], found["behind"]) == (
+        "BUTTON",
+        2,
+        2,
+        0,
+    )
+    by_session = {hit["session"]: hit for hit in found["results"]}
+    assert by_session.keys() == {CODEX_SID, stranger}
+    hit = by_session[stranger]
+    assert (hit["cwd"], hit["machine"], hit["machine_label"], hit["agent"]) == (
+        str(other),
+        "",
+        "here",
+        "claude",
+    )
+    assert (hit["title"], hit["index"], hit["role"], hit["kind"]) == (
+        "A button too",
+        0,
+        "user",
+        "prompt",
+    )
+    assert {"text": "button", "match": True} in hit["snippet"]
+    # One found opens alone, with its directory, read on from its file while it is there.
+    codex = by_session[CODEX_SID]
+    value = wv.kept_transcript(codex["transcript"], around=codex["index"])
+    assert [s["id"] for s in value["sessions"]] == [CODEX_SID] and "archived" not in value[
+        "session"
+    ]
+    assert (value["cwd"], texts(value)) == (
+        str(checkout / "lib"),
+        ["Add a button", "On it.", "exec"],
+    )
+    assert wv.kept_search(codex["transcript"], "app.js")["total"] == 1
+    assert wv.kept_search(codex["transcript"], "crash")["total"] == 0
+    # Its file gone, the store's copy shows and is searched.
+    shutil.rmtree(day)
+    value = wv.kept_transcript(codex["transcript"], CODEX_SID)
+    assert value["session"]["archived"] and texts(value) == ["Add a button", "On it.", "exec"]
+    assert wv.search_everywhere("on it", label)["results"][0]["session"] == CODEX_SID
+    with pytest.raises(ValueError, match="not recorded"):
+        wv.kept_transcript(codex["transcript"], stranger)
+    with pytest.raises(ValueError, match="not kept"):
+        wv.kept_transcript(99999)
+    with pytest.raises(ValueError, match="at least 3"):
+        wv.search_everywhere("ab", label)
+
+
 def test_an_archived_session_s_file_is_written_back_as_it_was_kept(stores, monkeypatch, tmp_path):
     checkout, folder, day = stores
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -1627,3 +1696,28 @@ def test_the_archiver_sweeps_this_machine_then_each_workers_checkouts(monkeypatc
     archiver.close()
     archiver.worker.join(5)
     assert len(calls) == 5 and not archiver.worker.is_alive()
+
+
+def test_the_archiver_indexes_what_its_sweep_read(stores, monkeypatch, tmp_path):
+    checkout, _, _ = stores
+    monkeypatch.setenv("HOME", str(tmp_path))
+    archiver = wv.Archiver(tmp_path)
+    monkeypatch.setattr(
+        wv, "archive_local", lambda stop: wv.archive(wv.sessions(checkout), "", wv.local_read, stop)
+    )
+    archiver.sweep()
+    assert wv.store().unindexed_count() == 0
+    assert wv.search_everywhere("crash", lambda machine: None)["sessions"] == 1
+    # Closing stops the indexing as well as the reading.
+    row = wv.store().row("", str(wv.sessions(checkout)[0]["_file"]))
+    wv.store().save(
+        row["id"],
+        row["generation"],
+        restarted=False,
+        added=[(99, json.dumps({"role": "user", "text": "late"}), "late")],
+        changed=[],
+        place=(None, 0, False, 100, 0, "{}"),
+    )
+    archiver.close()
+    archiver.sweep()
+    assert wv.store().unindexed_count() == 1

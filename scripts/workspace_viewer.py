@@ -1607,6 +1607,105 @@ def search_result(text, answer):
     }
 
 
+def search_everywhere(text, label):
+    """Entries of every session the store kept that contain ``text``, newest sessions
+    first, each with its machine as ``label(machine id)`` names it ("" is this one) and
+    the working directory it was recorded in.
+
+    Only what the store has is searched: what the archive's sweep or a view read last.
+    Entries not indexed yet are indexed first, for SEARCH_BUDGET seconds at most, and
+    ``behind`` counts the transcripts left to index, which searching again goes on with.
+    """
+    expression = transcript_store.match_expression(text)
+    kept = store()
+    matches, total, sessions = kept.search_all(
+        expression, SEARCH_RESULTS, stop=time.monotonic() + SEARCH_BUDGET
+    )
+    found = []
+    for session, index, entry, snippet in matches:
+        found.append(
+            {
+                "transcript": session["transcript"],
+                "machine": session["machine"],
+                "machine_label": label(session["machine"]),
+                "cwd": session["cwd"],
+                "session": session["session"],
+                "agent": session["agent"],
+                "title": session["title"],
+                "updated": session["updated"],
+                "index": index,
+                "role": entry.get("role"),
+                "kind": entry.get("kind"),
+                "name": entry.get("name"),
+                "time": entry.get("time"),
+                "snippet": [
+                    {"text": part, "match": matched}
+                    for part, matched in transcript_store.snippet_parts(snippet)
+                ],
+            }
+        )
+    return {
+        "query": " ".join(text.split()),
+        "results": found,
+        "total": total,
+        "sessions": sessions,
+        "behind": kept.unindexed_count(),
+    }
+
+
+def kept_session(transcript_id):
+    """The store's transcript ``transcript_id`` as (machine id, listing entry): read on
+    from its file when that is this machine's and still there, else shown as kept."""
+    row = store().described(transcript_id)
+    if row is None or row["session"] is None:
+        raise ValueError("That transcript is not kept")
+    session = {
+        "id": row["session"],
+        "agent": row["agent"],
+        "updated": row["updated"],
+        "size": row["size"],
+        "title": row["title"],
+        "_file": row["file"],
+        "_cwd": row["cwd"],
+    }
+    if row["machine"] or not os.path.exists(row["file"]):
+        session["archived"] = True
+    else:
+        session["_file"] = Path(row["file"])
+    return row["machine"], session
+
+
+def kept_transcript(transcript_id, session=None, before=None, after=None, around=None, later=None):
+    """``transcript`` of the one session a search of every transcript found, by its ID
+    in the store, without the checkout it was recorded in."""
+    machine, found = kept_session(transcript_id)
+    page = transcript_page(
+        [found],
+        lambda file: (machine, str(file)),
+        local_read,
+        session,
+        before,
+        after,
+        None,
+        around,
+        later,
+    )
+    page["cwd"] = found["_cwd"]
+    return page
+
+
+def kept_search(transcript_id, text):
+    """``search`` of the one session ``kept_transcript`` shows."""
+    expression = transcript_store.match_expression(text)
+    machine, found = kept_session(transcript_id)
+    return search_result(
+        text,
+        matching_sessions(
+            [found], lambda file: (machine, str(file)), local_read, expression, SEARCH_RESULTS
+        ),
+    )
+
+
 def matching(path, expression, limit):
     """This checkout's entries matching an FTS ``expression``, as ``matching_sessions``."""
     return matching_sessions(
@@ -1862,8 +1961,9 @@ class Archiver:
     be lost with them. A minute after the dashboard starts, and hourly after that, this
     reads on every session of this machine's stores, and those each worker lists for the
     checkouts ``checkouts()`` names as (machine, path) pairs: only the bytes added since
-    the last sweep, and nothing of a session that has not grown. A worker's worktree is
-    read once more as its cleanup removes it (``archive_remote``).
+    the last sweep, and nothing of a session that has not grown, then indexes for search
+    what it read. A worker's worktree is read once more as its cleanup removes it
+    (``archive_remote``).
     """
 
     def __init__(self, home, checkouts=None):
@@ -1907,3 +2007,8 @@ class Archiver:
                 failed[machine.id] = failed.get(machine.id, 0) + 1
             except (OSError, ValueError, sqlite3.Error):
                 pass  # This checkout only: removed since the inventory listed it, say.
+        # What the sweep read is indexed now, rather than by the first search to need it.
+        try:
+            store().index_pending(halt=self.stopping, pause=ARCHIVE_PAUSE)
+        except sqlite3.Error:
+            pass  # A search indexes what is left before it looks.

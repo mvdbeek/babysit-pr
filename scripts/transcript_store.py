@@ -7,7 +7,8 @@ machine ('' for this one) and keeps the parser's place in it; entries keep their
 in the whole transcript and their clipped JSON, and their text feeds an FTS5 trigram
 index, so any three or more characters can be searched. Indexing costs more than
 parsing, so entries are saved unindexed and indexed soon after by a thread of their
-own, or first by a search that needs them.
+own, by the archive's sweep once it has read them, or first by a search that needs
+them.
 
 It is also the record of a session once its file is gone (Claude deletes its own after
 a month, and a worker's go with the worker): a row keeps its session's ID, working
@@ -407,6 +408,33 @@ class Store:
             if done < batch:
                 return
 
+    def index_pending(self, stop=None, halt=None, pause=0.0, batch=INDEX_BATCH):
+        """Index every transcript's unindexed entries, ``batch`` per transaction, until
+        monotonic ``stop`` or the event ``halt``, waiting ``pause`` seconds between
+        batches; returns whether none is left."""
+        if not self.searchable:
+            return True
+        while True:
+            if (stop is not None and time.monotonic() >= stop) or (halt and halt.is_set()):
+                return False
+            with self.write() as db:
+                done = db.execute(
+                    "UPDATE entries SET indexed = 1 WHERE rowid IN"
+                    " (SELECT rowid FROM entries WHERE indexed = 0 LIMIT ?)",
+                    (batch,),
+                ).rowcount
+            if done < batch:
+                return True
+            if halt is not None and pause:
+                halt.wait(pause)
+
+    def unindexed_count(self):
+        """How many transcripts have entries a search does not find yet."""
+        with self.db() as db:
+            return db.execute(
+                "SELECT count(DISTINCT transcript) FROM entries WHERE indexed = 0"
+            ).fetchone()[0]
+
     def index_soon(self, transcript):
         """Index ``transcript``'s new entries on the indexing thread."""
         if not self.searchable:
@@ -494,6 +522,57 @@ class Store:
             except sqlite3.OperationalError as exc:
                 raise ValueError(f"Could not search for that: {exc}") from exc
         return [(t, idx, json.loads(data), snip) for t, idx, data, snip in rows], counts
+
+    def search_all(self, expression, limit, stop=None):
+        """Entries of every kept session matching ``expression``, newest session first.
+
+        Returns (matches, total, sessions): at most ``limit`` (session, index, entry,
+        snippet) tuples, newest entry first within a session, where a session is a dict
+        of its row (``transcript`` its ID, then ``machine``, ``file``, ``agent`` and
+        SESSION_COLUMNS); every match's count; and how many sessions matched. A
+        transcript being read again from its start is searched as its last whole read
+        (``whole``). Entries not indexed yet are indexed first, until monotonic ``stop``
+        if one is given (``unindexed_count`` then says how many were left).
+        """
+        if not self.searchable:
+            raise ValueError("Search needs SQLite with FTS5 and its trigram tokenizer")
+        self.index_pending(stop=stop)
+        columns = ["machine", "file", "agent", *SESSION_COLUMNS]
+        found = (
+            " FROM search JOIN entries e ON e.rowid = search.rowid"
+            " JOIN transcripts t ON t.id = abs(e.transcript)"
+            " WHERE search MATCH ? AND t.session IS NOT NULL AND CASE"
+            " WHEN e.transcript < 0 THEN t.ready = 0"
+            " ELSE t.ready = 1"
+            " OR NOT EXISTS (SELECT 1 FROM entries a WHERE a.transcript = -t.id) END"
+        )
+        with self.db() as db:
+            try:
+                rows = db.execute(
+                    f"SELECT t.id, {', '.join(f't.{name}' for name in columns)}, e.idx, e.data,"
+                    f" snippet(search, 0, ?, ?, '…', 24){found}"
+                    " ORDER BY t.updated DESC, t.id, e.idx DESC LIMIT ?",
+                    (*MARK, expression, limit),
+                ).fetchall()
+                total, sessions = db.execute(
+                    f"SELECT count(*), count(DISTINCT t.id){found}", (expression,)
+                ).fetchone()
+            except sqlite3.OperationalError as exc:
+                raise ValueError(f"Could not search for that: {exc}") from exc
+        matches = []
+        for id_, *values, idx, data, snip in rows:
+            session = {"transcript": id_, **dict(zip(columns, values, strict=True))}
+            matches.append((session, idx, json.loads(data), snip))
+        return matches, total, sessions
+
+    def described(self, transcript):
+        """What ``transcript`` (an ID) keeps of its file and session, or None."""
+        columns = ["machine", "file", "agent", *SESSION_COLUMNS]
+        with self.db() as db:
+            values = db.execute(
+                f"SELECT {', '.join(columns)} FROM transcripts WHERE id=?", (transcript,)
+            ).fetchone()
+        return dict(zip(columns, values, strict=True)) if values else None
 
     def unindexed(self, transcripts):
         """Those of ``transcripts`` (ids) with entries a search does not find yet."""
