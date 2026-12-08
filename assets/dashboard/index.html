@@ -31,6 +31,8 @@
     <script src="/viewer.js" defer></script>
     <script src="/tags.js" defer></script>
     <script src="/app.js" defer></script>
+    <script src="/transcript-search.js" defer></script>
+    <link rel="stylesheet" href="/transcript-search.css" />
     <script src="/upstream-tests.js" defer></script>
     <link rel="stylesheet" href="/upstream-tests.css" />
     <script src="/workspaces.js" defer></script>
@@ -70,6 +72,28 @@
           ><small id="updated">Reading watcher state…</small>
         </div>
         <div class="header-utilities">
+          <button
+            id="transcript-search-toggle"
+            type="button"
+            aria-label="Search transcripts"
+            aria-haspopup="dialog"
+            aria-controls="transcript-search-dialog"
+            title="Search every agent transcript"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              width="18"
+              height="18"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              aria-hidden="true"
+            >
+              <circle cx="10.5" cy="10.5" r="6" />
+              <path d="M15 15l5 5" />
+            </svg>
+          </button>
           <button
             id="usage-toggle"
             type="button"
@@ -219,6 +243,32 @@
         <button id="notifications-push-enable" type="button" hidden>Enable notifications</button>
         <p id="notifications-push-status" class="notifications-caption" role="status"></p>
       </div>
+    </dialog>
+    <dialog id="transcript-search-dialog" aria-labelledby="transcript-search-title">
+      <div class="dialog-header">
+        <div class="notifications-heading">
+          <h2 id="transcript-search-title">Search transcripts</h2>
+          <button id="transcript-search-close" type="button" aria-label="Close transcript search">
+            ×
+          </button>
+        </div>
+      </div>
+      <p class="notifications-caption">
+        Every Claude and Codex session the dashboard has kept, on this machine and its workers, as
+        of the last hourly read or the last time you opened it. Each word matches anywhere, ignoring
+        case; all must be in one entry.
+      </p>
+      <form id="transcript-search-form" class="ws-search" role="search">
+        <input
+          id="transcript-search-input"
+          type="search"
+          placeholder="Search every transcript"
+          aria-label="Search every transcript"
+        />
+        <button type="submit">Search</button>
+      </form>
+      <p id="transcript-search-status" class="notifications-caption" role="status"></p>
+      <div id="transcript-search-results"></div>
     </dialog>
     <dialog id="usage-dialog" aria-labelledby="usage-title">
       <div class="dialog-header">

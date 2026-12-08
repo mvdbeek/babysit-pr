@@ -3,6 +3,7 @@ records for a checkout, and what pruning leaves."""
 
 import json
 import sqlite3
+import threading
 from pathlib import Path
 
 import pytest
@@ -235,6 +236,99 @@ def test_a_search_indexes_what_it_can_in_time_and_names_what_is_left(tmp_path):
     assert store.search(ids, '"needle"', 9, stop=0)[1] == {ids[0]: 5}
     assert store.search(ids, '"needle"', 9)[1] == {ids[0]: 5, ids[1]: 5}
     assert store.unindexed(ids) == set()
+
+
+def test_every_kept_session_is_searched_newest_first_and_each_once(tmp_path):
+    store = ts.Store(tmp_path / ts.FILE)
+
+    def kept(machine, file, session, cwd, updated, texts):
+        row = store.open(machine, file, "claude", 1)
+        added = [(i, *entry(text)) for i, text in enumerate(texts)]
+        store.save(
+            row["id"],
+            0,
+            restarted=False,
+            added=added,
+            changed=[],
+            place=place(len(texts)),
+            ready=True,
+        )
+        if session:
+            store.describe(row, session, cwd, f"About {session}", updated, 1)
+        return row["id"]
+
+    old = kept("", "/old.jsonl", "s-old", "/wt/a", 1.0, ["needle one", "hay"])
+    new = kept("mini", "/new.jsonl", "s-new", "/wt/b", 2.0, ["hay", "needle two", "needle three"])
+    # A row that never recorded its session lists nowhere, and is found nowhere either.
+    kept("", "/bare.jsonl", None, None, None, ["needle bare"])
+    # Nothing indexed yet, and no time to index: nothing found, three left to index.
+    assert store.search_all('"needle"', 9, stop=0) == ([], 0, 0)
+    assert store.unindexed_count() == 3
+    matches, total, sessions = store.search_all('"needle"', 9)
+    assert (total, sessions, store.unindexed_count()) == (3, 2, 0)
+    assert [(m[0]["session"], m[1], m[2]["text"]) for m in matches] == [
+        ("s-new", 2, "needle three"),
+        ("s-new", 1, "needle two"),
+        ("s-old", 0, "needle one"),
+    ]
+    first = matches[0][0]
+    assert first == {
+        "transcript": new,
+        "machine": "mini",
+        "file": "/new.jsonl",
+        "agent": "claude",
+        "session": "s-new",
+        "cwd": "/wt/b",
+        "title": "About s-new",
+        "updated": 2.0,
+        "size": 1,
+    }
+    assert ts.snippet_parts(matches[0][3]) == [("needle", True), (" three", False)]
+    assert store.search_all('"needle"', 1)[1:] == (3, 2)
+    assert {k: v for k, v in store.described(old).items() if k != "size"} == {
+        "machine": "",
+        "file": "/old.jsonl",
+        "agent": "claude",
+        "session": "s-old",
+        "cwd": "/wt/a",
+        "title": "About s-old",
+        "updated": 1.0,
+    }
+    assert store.described(9999) is None
+    # Read again from its start and not yet to the end: its last whole read is searched,
+    # once, and not the unfinished one beside it.
+    row = store.row("", "/old.jsonl")
+    store.save(
+        old,
+        row["generation"],
+        restarted=True,
+        added=[(0, *entry("needle again"))],
+        changed=[],
+        place=place(1),
+        ready=False,
+    )
+    assert [m[2]["text"] for m in store.search_all('"needle"', 9)[0]][2:] == ["needle one"]
+    row = store.row("", "/old.jsonl")
+    store.save(
+        old, row["generation"], restarted=False, added=[], changed=[], place=place(1), ready=True
+    )
+    assert [m[2]["text"] for m in store.search_all('"needle"', 9)[0]][2:] == ["needle again"]
+    with pytest.raises(ValueError, match="Could not search"):
+        store.search_all("needle AND", 9)
+
+
+def test_indexing_every_transcript_goes_in_batches_until_its_time_or_a_stop(tmp_path):
+    store = ts.Store(tmp_path / ts.FILE)
+    for file in ("/a.jsonl", "/b.jsonl"):
+        row = store.open("", file, "claude", 1)
+        added = [(i, *entry(f"needle {i}")) for i in range(5)]
+        store.save(row["id"], 0, restarted=False, added=added, changed=[], place=place(5))
+    halt = threading.Event()
+    halt.set()
+    assert not store.index_pending(halt=halt) and not store.index_pending(stop=0)
+    assert store.unindexed_count() == 2
+    assert store.index_pending(batch=3, halt=threading.Event(), pause=0.001)
+    assert store.unindexed_count() == 0 and store.index_pending()
 
 
 def test_a_session_file_is_kept_in_pieces_and_kept_on_from_where_it_ended(tmp_path, monkeypatch):

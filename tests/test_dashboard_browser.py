@@ -4912,6 +4912,90 @@ def test_consecutive_tool_calls_collapse_and_follow_live_updates(
     assert viewer.evaluate("el => el.scrollWidth <= el.clientWidth")
 
 
+def test_every_transcript_is_searched_from_the_header_and_a_hit_opens_alone(
+    page, dashboard_site, viewer_routes
+):
+    url, _ = dashboard_site
+    session = {"id": "s9", "agent": "codex", "updated": 2, "size": 1, "title": "Ship it"}
+    asked = []
+
+    def transcript(route):
+        asked.append(parse_qs(urlsplit(route.request.url).query))
+        route.fulfill(
+            json={
+                "sessions": [session],
+                "session": {**session, "archived": True},
+                "cwd": "/wt/other",
+                "entries": [
+                    {"role": "user", "text": "Ship it"},
+                    {"role": "assistant", "text": "Shipping the needle"},
+                ],
+                "start": 0,
+                "total": 2,
+            }
+        )
+
+    def hit(transcript, session, cwd, text, machine=None):
+        return {
+            "transcript": transcript,
+            "machine": machine or "",
+            "machine_label": machine,
+            "cwd": cwd,
+            "session": session,
+            "agent": "codex",
+            "title": "Ship it",
+            "updated": 2,
+            "index": 1,
+            "role": "assistant",
+            "snippet": [{"text": "Shipping the ", "match": False}, {"text": text, "match": True}],
+        }
+
+    page.route("**/api/workspace-transcript?*", transcript)
+    page.route(
+        "**/api/transcript-search?*",
+        lambda route: route.fulfill(
+            json={
+                "query": "needle",
+                "total": 3,
+                "sessions": 2,
+                "behind": 1,
+                "results": [
+                    hit(7, "s9", "/wt/other", "needle"),
+                    hit(7, "s9", "/wt/other", "needle again"),
+                    hit(8, "s8", "/wt/elsewhere", "needle", machine="mini"),
+                ],
+            }
+        ),
+    )
+    page.goto(url + "/#prs")
+    page.keyboard.press("t")
+    dialog = page.locator("#transcript-search-dialog")
+    search = dialog.get_by_role("searchbox", name="Search every transcript")
+    expect(search).to_be_focused()
+    search.fill("needle")
+    search.press("Enter")
+    expect(dialog.get_by_role("status")).to_have_text(
+        "3 matches for “needle” in 2 sessions. "
+        "1 transcript was not indexed in time; search again to find more."
+    )
+    expect(dialog.locator(".transcript-search-group h3")).to_have_text(
+        ["/wt/other", "mini · /wt/elsewhere"]
+    )
+    expect(dialog.locator(".transcript-search-group").first.locator(".ws-hit")).to_have_count(2)
+    dialog.locator(".ws-hit").first.click()
+    viewer = page.locator("#ws-viewer")
+    expect(viewer.locator("#ws-viewer-title")).to_have_text("other")
+    expect(viewer.locator(".ws-found")).to_contain_text("Shipping the needle")
+    expect(viewer.locator("#ws-viewer-meta")).to_contain_text("Recorded in /wt/other.")
+    expect(viewer.locator("#ws-view-diff")).to_be_hidden()
+    expect(page.locator("#ws-message")).to_be_hidden()
+    assert asked[0] == {"transcript": ["7"], "session": ["s9"], "around": ["1"]}
+    # Closing the viewer comes back to the results.
+    viewer.locator("#ws-viewer-close").click()
+    expect(dialog.locator(".ws-hit")).to_have_count(3)
+    expect(dialog).to_be_visible()
+
+
 def test_tool_groups_extend_across_pages_and_reveal_search_results(
     page, dashboard_site, viewer_routes
 ):

@@ -24,8 +24,8 @@ record of finished reviews live in the dashboard (`/api/review-sweep`,
 Installation and manual testing instructions are in the linked guide.
 
 Keyboard shortcuts work anywhere on the page except while you type in a field or a
-dialog is open: **?** lists them, **/** searches the current view, **N** starts a new
-task, **[** and **]** step through the views, **B** opens recent updates and **,** opens
+dialog is open: **?** lists them, **/** searches the current view, **T** searches every
+agent transcript, **N** starts a new task, **[** and **]** step through the views, **B** opens recent updates and **,** opens
 Settings. **Settings → Keyboard shortcuts…** (or **?**) changes or turns off each key;
 the choice is kept in that browser, and header buttons name their key in their tooltip.
 
@@ -462,7 +462,7 @@ older snapshots show **PR status pending** until refreshed. Completed PRs show
 Select a watch to **Open workspace** from its details, including branch watches
 and completed PR watches. This uses the watch's recorded checkout, independently
 of the open PR overview. **More actions** offers native focus and command copying;
-**Reopen workspace** restores a closed workspace without starting an agent. Wherever a checkout has a herdr workspace, **Diff** and **Transcript** beside it open a read-only view of its changes against the nearest base branch and of the Claude or Codex sessions recorded in it, which can be searched (parsed transcripts are kept in `transcript-archive.sqlite` under the state home, where they stay once the agent's own session file is deleted, with a compressed copy of that file from which the session can still be resumed); see [the workspace reference](references/workspaces.md).
+**Reopen workspace** restores a closed workspace without starting an agent. Wherever a checkout has a herdr workspace, **Diff** and **Transcript** beside it open a read-only view of its changes against the nearest base branch and of the Claude or Codex sessions recorded in it, which can be searched (parsed transcripts are kept in `transcript-archive.sqlite` under the state home, where they stay once the agent's own session file is deleted, with a compressed copy of that file from which the session can still be resumed); see [the workspace reference](references/workspaces.md). The magnifier in the header (**T**) searches every session kept there at once, on this machine and its workers, whichever checkout it was recorded in, and opens a match in its transcript.
 Missing or unrelated checkouts show **Workspace unavailable**.
 
 ## PR workspace actions

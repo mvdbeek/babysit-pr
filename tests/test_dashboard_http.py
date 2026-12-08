@@ -21,6 +21,7 @@ import dashboard
 import dashboard_auth
 import pytest
 import service_control
+import workspace_viewer
 import wt
 from pr_overview import Overview
 from pr_supervisor import open_db, save_job
@@ -80,6 +81,47 @@ def credential_post(server, action, body, headers=None):
         method="POST",
         body=json.dumps(body).encode(),
     )
+
+
+def test_every_transcript_is_searched_and_a_hit_opens_alone(serve, tmp_path):
+    server = serve()
+    store = workspace_viewer.store()
+    row = store.open("", str(tmp_path / "gone.jsonl"), "claude", workspace_viewer.PARSER)
+    entries = [{"role": "user", "kind": "prompt", "text": t} for t in ("Find the needle", "Done")]
+    store.save(
+        row["id"],
+        0,
+        restarted=False,
+        added=[(i, json.dumps(e), e["text"]) for i, e in enumerate(entries)],
+        changed=[],
+        place=(None, 0, False, 2, 0, "{}"),
+        ready=True,
+    )
+    store.describe(row, "s1", "/wt/repo", "Find the needle", 1.0, 10)
+
+    def answer(path):
+        status, _, body = get(server, path)
+        return status, json.loads(body)
+
+    status, found = answer("/api/transcript-search?q=needle")
+    assert status == 200 and (found["total"], found["sessions"]) == (1, 1)
+    [hit] = found["results"]
+    assert (hit["transcript"], hit["cwd"], hit["machine_label"]) == (row["id"], "/wt/repo", None)
+    status, value = answer(f"/api/workspace-transcript?transcript={row['id']}&around=0")
+    assert status == 200 and [e["text"] for e in value["entries"]] == ["Find the needle", "Done"]
+    assert value["session"]["archived"] and value["cwd"] == "/wt/repo"
+    status, value = answer(f"/api/workspace-search?transcript={row['id']}&q=done")
+    assert status == 200 and value["total"] == 1
+    for path, reason in (
+        ("/api/transcript-search?q=ab", "at least 3"),
+        ("/api/transcript-search?q=one&q=two", "once"),
+        (f"/api/workspace-diff?transcript={row['id']}", "no checkout"),
+        ("/api/workspace-transcript?transcript=x", "transcript number"),
+        (f"/api/workspace-transcript?transcript={row['id']}&watch=w", "Supply a workspace"),
+        ("/api/workspace-transcript?transcript=999", "not kept"),
+    ):
+        status, value = answer(path)
+        assert status == 400 and reason in value["error"], path
 
 
 def test_credentials_require_an_admin_even_in_report_mode(serve, tmp_path):
