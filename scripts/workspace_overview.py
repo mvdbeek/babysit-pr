@@ -1539,6 +1539,37 @@ class WorkspaceOverview:
             raise ValueError("Unknown workspace; refresh the list")
         return key
 
+    def checkout_keys(self):
+        """Names the listed worktree row a session's directory is in, as
+        ``find(machine id, directory)`` ("" for this machine): the row of the deepest
+        checkout that is the directory or holds it, or None. Read from the list as it is
+        now, without a scan; nothing while the experiment is off."""
+        with self.lock:
+            listed = (
+                self.value["workspaces"] + ((self.partial or {}).get("workspaces") or [])
+                if self.enabled
+                else []
+            )
+        rows: dict[str, list[tuple[str, str]]] = {}
+        for row in listed:
+            machine = row.get("machine") or ""
+            key = f"m:{machine}:{row['path']}" if machine else row["path"]
+            if row["key"] != key or row["missing"] or row.get("broken"):
+                continue  # Only a worktree's own row names a checkout to view.
+            rows.setdefault(machine, []).append((row["path"].rstrip("/") or "/", key))
+        for found in rows.values():
+            found.sort(key=lambda pair: len(pair[0]), reverse=True)
+
+        def find(machine, directory):
+            if not isinstance(directory, str) or not directory:
+                return None
+            for path, key in rows.get(machine or "", []):
+                if directory == path or directory.startswith(path.rstrip("/") + "/"):
+                    return key
+            return None
+
+        return find
+
     def worker_checkout(self, key):
         """A worker's listed worktree row as (machine, path), for the read-only views.
 

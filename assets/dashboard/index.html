@@ -28,6 +28,7 @@
     <script src="/attachments.js" defer></script>
     <script src="/terminal.js" defer></script>
     <script src="/artefacts.js" defer></script>
+    <script src="/transcript-ask.js" defer></script>
     <script src="/viewer.js" defer></script>
     <script src="/tags.js" defer></script>
     <script src="/app.js" defer></script>
@@ -1677,6 +1678,25 @@
       <p id="ws-viewer-error" role="alert"></p>
       <div id="ws-viewer-content"></div>
       <div id="ws-agent-interaction"></div>
+      <!-- A session shown alone from the store has no agent to message: Claude answers
+           questions about its transcript instead (transcript-ask.js). -->
+      <section id="ws-ask" class="ws-ask" aria-label="Questions about this transcript" hidden>
+        <h3 id="ws-ask-heading" class="ws-ask-heading" hidden>Asked about this transcript</h3>
+        <ol id="ws-ask-turns" class="ws-ask-turns"></ol>
+        <form id="ws-ask-form" class="ws-message">
+          <div class="ws-message-input">
+            <textarea
+              id="ws-ask-text"
+              rows="2"
+              aria-label="Ask about this transcript"
+              placeholder="Ask Claude about this transcript: what was decided, why a step failed…"
+            ></textarea>
+            <button id="ws-ask-send" type="submit" aria-keyshortcuts="Shift+Enter">Ask</button>
+            <button id="ws-ask-stop" type="button" hidden>Stop</button>
+          </div>
+          <p id="ws-ask-status" role="status"></p>
+        </form>
+      </section>
       <form id="ws-message" class="ws-message" hidden>
         <div id="ws-message-comments"></div>
         <div class="ws-message-input">

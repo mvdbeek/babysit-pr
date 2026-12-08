@@ -1498,3 +1498,42 @@ body.ws-tray-shown main {
 .ws-option-preview > :last-child {
   margin-bottom: 0;
 }
+/* Questions about a session shown alone, and Claude's answers (transcript-ask.js). */
+.ws-ask-heading {
+  margin: 24px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.ws-ask-turns {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.ws-ask-turns:empty {
+  display: none;
+}
+.ws-ask-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ws-ask-activity {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.ws-ask-failure {
+  margin: 4px 0 0;
+  color: var(--red);
+}
+#ws-ask-send,
+#ws-ask-stop {
+  flex: none;
+}
+#ws-ask-status:empty {
+  display: none;
+}

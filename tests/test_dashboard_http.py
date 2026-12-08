@@ -124,6 +124,53 @@ def test_every_transcript_is_searched_and_a_hit_opens_alone(serve, tmp_path):
         assert status == 400 and reason in value["error"], path
 
 
+def test_a_question_about_a_kept_transcript_is_queued_read_back_and_cancelled(serve, tmp_path):
+    server = serve()
+    store = workspace_viewer.store()
+    row = store.open("", str(tmp_path / "gone.jsonl"), "claude", workspace_viewer.PARSER)
+    entry = {"role": "user", "kind": "prompt", "text": "Find the needle"}
+    store.save(
+        row["id"],
+        0,
+        restarted=False,
+        added=[(0, json.dumps(entry), entry["text"])],
+        changed=[],
+        place=(None, 0, False, 1, 0, "{}"),
+        ready=True,
+    )
+    store.describe(row, "s1", "/wt/repo", "Find the needle", 1.0, 10)
+
+    def post(body):
+        status, _, data = get(
+            server,
+            "/api/transcript-question",
+            {"X-Babysit-Action": "transcript-question", "Content-Type": "application/json"},
+            method="POST",
+            body=json.dumps(body).encode(),
+        )
+        return status, json.loads(data)
+
+    status, value = post({"transcript": row["id"], "question": "Why?"})
+    assert status == 400 and "supervisor is not running" in value["error"]
+    (tmp_path / "heartbeat.json").write_text(json.dumps({"time": time.time(), "pid": 1}))
+    status, value = post({"transcript": row["id"], "question": "Why?"})
+    assert status == 200
+    question_id = value["id"]
+    status, _, data = get(server, f"/api/transcript-question?id={question_id}")
+    assert status == 200 and json.loads(data)["status"] == "pending"
+    assert post({"cancel": question_id}) == (200, {"cancelled": True})
+    for body, reason in (
+        ({"transcript": "1", "question": "Why?"}, "kept transcript"),
+        ({"transcript": True, "question": "Why?"}, "kept transcript"),
+        ({"transcript": row["id"] + 9, "question": "Why?"}, "not kept"),
+        ({"cancel": question_id, "question": "x"}, "only the question"),
+    ):
+        status, value = post(body)
+        assert status == 400 and reason in value["error"], body
+    status, _, data = get(server, "/api/transcript-question?id=nope")
+    assert status == 400 and "Unknown question" in json.loads(data)["error"]
+
+
 def test_credentials_require_an_admin_even_in_report_mode(serve, tmp_path):
     action = "credential-profiles"
     body = {"name": "Main", "entry": "galaxy/main"}
