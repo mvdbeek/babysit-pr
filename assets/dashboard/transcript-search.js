@@ -40,18 +40,22 @@
     for (const part of parts) text.append(part.match ? node("mark", part.text) : part.text);
     return text;
   }
+  // A match in a checkout the Workspaces tab lists opens in that checkout's viewer, where
+  // its session is resumed, or its running agent messaged; any other opens alone, where
+  // Claude answers questions about its transcript.
   function open(hit) {
     const viewer = window.workspaceViewer;
     // A viewer docked in the Agents tab sits behind this dialog; a modal one opens over it,
     // and closing it comes back to these results.
     if (viewer.docked()) dialog.close();
-    const folder = (hit.cwd || "").split("/").filter(Boolean).pop();
+    // Named as the Workspaces tab names its row: by the checkout's folder.
+    const checkout = hit.key ? hit.key.replace(/^m:[^:]*:/, "") : hit.cwd || "";
+    const name = checkout.split("/").filter(Boolean).pop() || hit.title || "Transcript";
+    const machineLabel = hit.machine_label || null;
     void viewer.open(
-      {
-        transcript: String(hit.transcript),
-        name: folder || hit.title || "Transcript",
-        machineLabel: hit.machine_label || null,
-      },
+      hit.key
+        ? { key: hit.key, name, machineLabel }
+        : { transcript: String(hit.transcript), name, machineLabel },
       "transcript",
       null,
       { session: hit.session, jump: hit.index },

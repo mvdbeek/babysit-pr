@@ -33,6 +33,7 @@ import safe_git
 import sandbox
 import sentry_llm
 import session_locks
+import transcript_questions
 import voice_assistant
 
 SCRIPT = Path(__file__).resolve()
@@ -930,6 +931,10 @@ def serve(home, max_workers):
         question_worker = pr_questions.Worker(home)
         question_worker.stop_on_terminate()
         question_error: str | None = None
+        # Questions asked about a kept transcript from the dashboard's viewer.
+        transcript_worker = transcript_questions.Worker(home)
+        transcript_worker.stop_on_terminate()
+        transcript_error: str | None = None
         checking: dict[str, concurrent.futures.Future] = {}
         next_check: dict[str, float] = {}
         # Remote sessions left held by a lost worker, each asked about once a minute.
@@ -1070,6 +1075,13 @@ def serve(home, max_workers):
                     if str(exc) != question_error:
                         question_error = str(exc)
                         print(f"Pull request questions failed: {exc}", flush=True)
+                try:
+                    transcript_worker.tick()
+                    transcript_error = None
+                except Exception as exc:  # Nor must questions about transcripts.
+                    if str(exc) != transcript_error:
+                        transcript_error = str(exc)
+                        print(f"Transcript questions failed: {exc}", flush=True)
                 watch.save_state(home / "heartbeat.json", {"time": time.time(), "pid": os.getpid()})
                 time.sleep(1)
 

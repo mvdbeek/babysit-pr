@@ -4996,6 +4996,108 @@ def test_every_transcript_is_searched_from_the_header_and_a_hit_opens_alone(
     expect(dialog).to_be_visible()
 
 
+def test_a_found_session_is_asked_about_alone_or_resumed_in_its_checkout(
+    page, dashboard_site, viewer_routes
+):
+    url, _ = dashboard_site
+    session = {"id": "s9", "agent": "claude", "updated": 2, "size": 1, "title": "Ship it"}
+    asked, questions, polls = [], [], []
+
+    def transcript(route):
+        asked.append(parse_qs(urlsplit(route.request.url).query))
+        route.fulfill(
+            json={
+                "sessions": [session],
+                "session": {**session, "archived": True},
+                "cwd": "/wt/gone",
+                "entries": [{"role": "user", "text": "Ship it"}],
+                "start": 0,
+                "total": 1,
+            }
+        )
+
+    def question(route):
+        if route.request.method == "POST":
+            questions.append(json.loads(route.request.post_data))
+            route.fulfill(json={"id": "q1"} if "cancel" not in questions[-1] else {})
+            return
+        polls.append(1)
+        done = len(polls) > 1
+        route.fulfill(
+            json={
+                "status": "done" if done else "running",
+                "answer": "It shipped **v2** [0]." if done else "It shipped",
+                "activity": ["Reading the transcript…"],
+                "failure": None,
+            }
+        )
+
+    def hit(transcript, key):
+        return {
+            "transcript": transcript,
+            "key": key,
+            "machine": "",
+            "machine_label": None,
+            "cwd": key or "/wt/gone",
+            "session": "s9",
+            "agent": "claude",
+            "title": "Ship it",
+            "updated": 2,
+            "index": 0,
+            "role": "user",
+            "kind": "prompt",
+            "snippet": [{"text": "Ship it", "match": True}],
+        }
+
+    page.route("**/api/workspace-transcript?*", transcript)
+    page.route("**/api/transcript-question*", question)
+    page.route(
+        "**/api/transcript-search?*",
+        lambda route: route.fulfill(
+            json={
+                "query": "ship",
+                "total": 2,
+                "sessions": 2,
+                "behind": 0,
+                "results": [hit(7, None), hit(8, "/fixture/checkout")],
+            }
+        ),
+    )
+    page.goto(url + "/#prs")
+    page.locator("#transcript-search-toggle").click()
+    dialog = page.locator("#transcript-search-dialog")
+    dialog.get_by_role("searchbox", name="Search every transcript").fill("ship")
+    dialog.get_by_role("button", name="Search", exact=True).click()
+    dialog.locator(".ws-hit").first.click()
+    viewer = page.locator("#ws-viewer")
+    expect(viewer.locator("#ws-viewer-title")).to_have_text("gone")
+    expect(page.locator("#ws-message")).to_be_hidden()
+    box = viewer.get_by_role("textbox", name="Ask about this transcript")
+    box.fill("What shipped?")
+    box.press("Shift+Enter")
+    turn = viewer.locator(".ws-ask-turn")
+    expect(viewer.locator("#ws-ask-heading")).to_be_visible()
+    expect(viewer.locator("#ws-live")).to_be_hidden()
+    expect(turn.locator(".ws-user")).to_contain_text("What shipped?")
+    expect(turn.locator(".ws-ask-answer strong")).to_have_text("v2")
+    assert questions[0] == {"transcript": 7, "question": "What shipped?", "history": []}
+    # A follow-up carries the answered exchange.
+    box.fill("And then?")
+    viewer.get_by_role("button", name="Ask", exact=True).click()
+    expect(turn).to_have_count(2)
+    expect(turn.nth(1).locator(".ws-ask-answer")).to_contain_text("It shipped")
+    assert questions[1]["history"] == [
+        {"question": "What shipped?", "answer": "It shipped **v2** [0]."}
+    ]
+    viewer.locator("#ws-viewer-close").click()
+    # A match in a checkout the Workspaces tab lists opens there, to resume its session.
+    dialog.locator(".ws-hit").nth(1).click()
+    expect(viewer.locator("#ws-viewer-title")).to_have_text("checkout")
+    expect(viewer.locator("#ws-ask")).to_be_hidden()
+    expect(viewer.locator(".ws-ask-turn")).to_have_count(0)
+    assert asked[-1]["key"] == ["/fixture/checkout"] and asked[-1]["session"] == ["s9"]
+
+
 def test_tool_groups_extend_across_pages_and_reveal_search_results(
     page, dashboard_site, viewer_routes
 ):

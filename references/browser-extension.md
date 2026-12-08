@@ -126,7 +126,8 @@ When the dashboard's machine has a clone of the repository, the pull request's h
 commit is unpacked from it (`git archive`, after fetching `refs/pull/<n>/head` into the
 clone's object store if it is missing; no ref, branch, worktree or `FETCH_HEAD` changes)
 into `pr-questions/checkouts/<sha>`, reused by follow-ups and removed two hours after its
-last use. Claude runs there with `--restricted` and only the Read, Grep and Glob tools,
+last use. (The dashboard's viewer asks about a kept transcript the same way, under
+`transcript-questions/`; see [the workspace reference](workspaces.md).) Claude runs there with `--restricted` and only the Read, Grep and Glob tools,
 which cannot reach outside that folder; without a clone it has no tools and answers from
 the diff. It cannot run code, change files or act on GitHub. At most three questions are
 answered at once; one takes at most ten minutes. Only the extension that asked can read

@@ -1279,6 +1279,23 @@ def test_a_session_whose_file_is_gone_is_still_listed_shown_and_searched(stores,
         wv.transcript(checkout.with_name("repo"), SID)
 
 
+def test_a_session_newer_ones_left_out_of_the_list_still_opens_from_the_store(
+    stores, monkeypatch, tmp_path
+):
+    checkout, folder, _ = stores
+    opened = wv.transcript(checkout, SID)
+    (folder / f"{SID}.jsonl").unlink()
+    # The list keeps only the newest kept sessions; a search may name an older one.
+    monkeypatch.setattr(wv, "KEPT_SESSIONS", 0)
+    assert SID not in [s["id"] for s in wv.transcript(checkout)["sessions"]]
+    value = wv.transcript(checkout, SID)
+    assert value["session"]["archived"] and texts(value) == texts(opened)
+    assert SID in [s["id"] for s in value["sessions"]]
+    # Only one recorded in the checkout, or below it.
+    with pytest.raises(ValueError, match="not recorded"):
+        wv.transcript(tmp_path / "elsewhere", SID)
+
+
 def test_a_kept_transcript_outlives_a_parser_change_once_its_file_is_gone(stores, monkeypatch):
     checkout, folder, _ = stores
     opened = wv.transcript(checkout, SID)
@@ -1382,7 +1399,9 @@ def test_a_search_of_every_transcript_finds_each_checkout_s_and_opens_one_alone(
     def label(machine):
         return machine or "here"
 
-    found = wv.search_everywhere("  BUTTON ", label)
+    found = wv.search_everywhere(
+        "  BUTTON ", label, lambda machine, cwd: "row" if cwd == str(other) else None
+    )
     assert (found["query"], found["total"], found["sessions"], found["behind"]) == (
         "BUTTON",
         2,
@@ -1405,6 +1424,9 @@ def test_a_search_of_every_transcript_finds_each_checkout_s_and_opens_one_alone(
         "prompt",
     )
     assert {"text": "button", "match": True} in hit["snippet"]
+    # A match in a checkout the Workspaces tab lists names its row.
+    assert (hit["key"], by_session[CODEX_SID]["key"]) == ("row", None)
+    assert wv.search_everywhere("button", label)["results"][0]["key"] is None
     # One found opens alone, with its directory, read on from its file while it is there.
     codex = by_session[CODEX_SID]
     value = wv.kept_transcript(codex["transcript"], around=codex["index"])

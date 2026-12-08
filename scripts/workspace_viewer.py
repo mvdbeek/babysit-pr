@@ -1318,32 +1318,62 @@ def with_kept(listed, machine, root):
         if row["file"] in files or row["session"] in ids:
             continue
         ids.add(row["session"])
-        session = {
-            "id": row["session"],
-            "agent": row["agent"],
-            "updated": row["updated"],
-            "size": row["size"],
-            "title": row["title"],
-            "_file": row["file"],
-            "_cwd": row["cwd"],
-        }
-        if machine or not os.path.exists(row["file"]):
-            session["archived"] = True
-            # Its file was kept too, all of it as it was last listed: ``restore``.
-            if (
-                not machine
-                and row["raw_size"]
-                and row["raw_size"] >= (row["size"] or 0)
-                and session_store(row["agent"], row["file"])
-            ):
-                session["restorable"] = True
-        else:
-            # Listed no longer only because newer ones filled the list: read on as ever.
-            session["_file"] = Path(row["file"])
-        kept.append(session)
+        kept.append(kept_listing(row, machine))
     found = [*listed, *kept[: max(0, KEPT_SESSIONS - len(listed))]]
     found.sort(key=lambda s: s["updated"] or 0, reverse=True)
     return found
+
+
+def kept_listing(row, machine):
+    """A listing entry for a session the store ``recorded`` for a checkout of ``machine``
+    ("" for this one): ``archived`` when it is a worker's or its file is gone."""
+    session = {
+        "id": row["session"],
+        "agent": row["agent"],
+        "updated": row["updated"],
+        "size": row["size"],
+        "title": row["title"],
+        "_file": row["file"],
+        "_cwd": row["cwd"],
+    }
+    if machine or not os.path.exists(row["file"]):
+        session["archived"] = True
+        # Its file was kept too, all of it as it was last listed: ``restore``.
+        if (
+            not machine
+            and row["raw_size"]
+            and row["raw_size"] >= (row["size"] or 0)
+            and session_store(row["agent"], row["file"])
+        ):
+            session["restorable"] = True
+    else:
+        # Listed no longer only because newer ones filled the list: read on as ever.
+        session["_file"] = Path(row["file"])
+    return session
+
+
+def kept_beyond(machine, root):
+    """Finds a session of a checkout that its listing left out, newer ones having
+    filled it: one the store recorded in it or below, as a search of every transcript
+    may open it."""
+
+    def find(session):
+        found = store().recorded(machine, str(root), 1, session=session)
+        return kept_listing(found[0], machine) if found else None
+
+    return find
+
+
+def unlisted_session(*finders):
+    """The first of ``finders`` (each ``transcript_page``'s ``unlisted``) to find one."""
+
+    def find(session):
+        for finder in finders:
+            if finder is not None and (found := finder(session)):
+                return found
+        return None
+
+    return find
 
 
 def bring_up_to_date(key, agent, read, wait=1.0, session=None, index=True):
@@ -1455,7 +1485,9 @@ def transcript(
         prefer,
         around,
         later,
-        elsewhere(running, session_anywhere),
+        unlisted_session(
+            kept_beyond("", Path(path).resolve()), elsewhere(running, session_anywhere)
+        ),
     )
 
 
@@ -1486,7 +1518,10 @@ def remote_transcript(
         prefer,
         around,
         later,
-        elsewhere(running, lambda session: remote_session_anywhere(home, machine, session)),
+        unlisted_session(
+            kept_beyond(machine.id, path),
+            elsewhere(running, lambda session: remote_session_anywhere(home, machine, session)),
+        ),
     )
 
 
@@ -1607,10 +1642,12 @@ def search_result(text, answer):
     }
 
 
-def search_everywhere(text, label):
+def search_everywhere(text, label, key_of=None):
     """Entries of every session the store kept that contain ``text``, newest sessions
     first, each with its machine as ``label(machine id)`` names it ("" is this one) and
-    the working directory it was recorded in.
+    the working directory it was recorded in. ``key_of(machine id, directory)`` names
+    the Workspaces-tab row of the checkout a directory is in, if one lists it: a match
+    there opens in that checkout's viewer, where its session can be resumed.
 
     Only what the store has is searched: what the archive's sweep or a view read last.
     Entries not indexed yet are indexed first, for SEARCH_BUDGET seconds at most, and
@@ -1626,6 +1663,7 @@ def search_everywhere(text, label):
         found.append(
             {
                 "transcript": session["transcript"],
+                "key": key_of(session["machine"], session["cwd"]) if key_of else None,
                 "machine": session["machine"],
                 "machine_label": label(session["machine"]),
                 "cwd": session["cwd"],
@@ -1673,6 +1711,73 @@ def kept_session(transcript_id):
     else:
         session["_file"] = Path(row["file"])
     return row["machine"], session
+
+
+# What a question about a transcript is given of it: the whole of it in a file Claude
+# may read and search, and in the prompt a digest of the conversation, up to this long.
+DIGEST_TEXT = 1500
+DIGEST_BUDGET = 120_000
+
+
+def entry_heading(index, entry, agent):
+    """How the files given to Claude head an entry: its index, who, and when."""
+    role = entry.get("role")
+    if role == "tool":
+        who = f"Tool call {entry.get('name') or ''}".strip()
+    elif role == "assistant":
+        who = "Claude" if agent == "claude" else "Codex"
+    else:
+        who = (entry.get("kind") or "prompt").capitalize()
+    when = entry.get("time")
+    return f"[{index}] {who}" + (f" ({when})" if isinstance(when, str) and when else "")
+
+
+def transcript_context(transcript_id):
+    """A kept session as a question about it reads it: what names it, ``full`` (every
+    entry, as the viewer clipped it) and ``digest`` (prompts and replies, each clipped,
+    tool calls as one line, the newest kept when it is long)."""
+    row = store().described(transcript_id)
+    if row is None or row["session"] is None:
+        raise ValueError("That transcript is not kept")
+    found = store().row(row["machine"], row["file"])
+    kept, first, total = store().whole(found)
+    full, digest = [], []
+    for index, entry in enumerate(store().page(kept, first, total), start=first):
+        heading = entry_heading(index, entry, row["agent"])
+        body = search_text(entry)
+        if entry.get("role") == "tool":
+            output = entry.get("output")
+            parts = [entry.get("about"), entry.get("input")]
+            full.append(
+                "\n".join(
+                    [f"## {heading}", *(p for p in parts if isinstance(p, str) and p)]
+                    + ([f"Output:\n{output}"] if isinstance(output, str) and output else [])
+                )
+            )
+            brief = entry.get("brief") or entry.get("about") or first_line(entry.get("input")) or ""
+            digest.append(f"{heading}: {clip(str(brief), MAX_BRIEF)}")
+        else:
+            full.append(f"## {heading}\n{body}")
+            digest.append(f"{heading}\n{clip(body, DIGEST_TEXT)}")
+    # The first prompt says what the session was for; the newest entries what it came to.
+    kept_digest: list[str] = []
+    size = 0
+    for part in reversed(digest[1:]):
+        size += len(part) + 2
+        if size > DIGEST_BUDGET:
+            kept_digest.append(f"[… {len(digest) - 1 - len(kept_digest)} earlier entries left out]")
+            break
+        kept_digest.append(part)
+    return {
+        "session": row["session"],
+        "agent": row["agent"],
+        "title": row["title"],
+        "cwd": row["cwd"],
+        "machine": row["machine"],
+        "entries": total - first,
+        "full": "\n\n".join(full),
+        "digest": "\n\n".join([*digest[:1], *reversed(kept_digest)]),
+    }
 
 
 def kept_transcript(transcript_id, session=None, before=None, after=None, around=None, later=None):

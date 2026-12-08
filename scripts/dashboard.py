@@ -40,6 +40,7 @@ import machines
 import placement
 import service_control
 import sweep_settings
+import transcript_questions
 import voice_assistant
 import work_tags
 import worker_api
@@ -182,6 +183,7 @@ ACTIONS = frozenset(
         "voice-turn",
         "voice-log",
         "agent-reviews",
+        "transcript-question",
     }
 )
 # Every API route this dashboard answers: the report names only these, so anonymous
@@ -212,6 +214,7 @@ API_ROUTES = frozenset(
         "/api/session",
         "/api/settings",
         "/api/status",
+        "/api/transcript-question",
         "/api/transcript-search",
         "/api/upstream-tests",
         "/api/voice-turn",
@@ -1160,6 +1163,7 @@ class Handler(BaseHTTPRequestHandler):
                         "voice-turn",
                         "voice-log",
                         "agent-reviews",
+                        "transcript-question",
                     }
                     else 1024
                 )
@@ -1429,6 +1433,27 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if action == "voice-log":
                 self.send_json(200, voice_assistant.log(self.server.home, request))
+                return
+            if action == "transcript-question":
+                if "cancel" in request:
+                    if set(request) != {"cancel"}:
+                        raise ValueError("Name only the question to cancel")
+                    self.send_json(
+                        200, transcript_questions.cancel(self.server.home, request["cancel"])
+                    )
+                    return
+                # The supervisor answers, from the transcript as the store kept it.
+                transcript = request.get("transcript")
+                if not isinstance(transcript, int) or isinstance(transcript, bool):
+                    raise ValueError("Name a kept transcript")
+                self.send_json(
+                    200,
+                    transcript_questions.enqueue(
+                        self.server.home,
+                        request,
+                        workspace_viewer.transcript_context(transcript),
+                    ),
+                )
                 return
             if action == "voice-turn":
                 if "cancel" in request:
@@ -1996,7 +2021,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(
                     200,
                     workspace_viewer.search_everywhere(
-                        query["q"][0], machine_labels(self.server.home)
+                        query["q"][0],
+                        machine_labels(self.server.home),
+                        self.server.workspace_overview.checkout_keys()
+                        if self.server.workspace_overview
+                        else None,
                     ),
                 )
             elif route.path in {
@@ -2259,6 +2288,11 @@ class Handler(BaseHTTPRequestHandler):
                         self.send_json(200, {"profiles": credential_profiles.profiles(home)})
                     except credential_profiles.CredentialFailed as exc:
                         self.fail(502, str(exc))
+            elif route.path == "/api/transcript-question":
+                query = parse_qs(route.query)
+                if set(query) != {"id"} or len(query["id"]) != 1:
+                    raise ValueError("Name the question, once")
+                self.send_json(200, transcript_questions.status(self.server.home, query["id"][0]))
             elif route.path == "/api/voice-turn":
                 query = parse_qs(route.query)
                 self.send_json(
@@ -2314,6 +2348,7 @@ class Handler(BaseHTTPRequestHandler):
                     "/upstream-tests.css": ("upstream-tests.css", "text/css"),
                     "/tags.js": ("tags.js", "text/javascript"),
                     "/transcript-search.js": ("transcript-search.js", "text/javascript"),
+                    "/transcript-ask.js": ("transcript-ask.js", "text/javascript"),
                     "/transcript-search.css": ("transcript-search.css", "text/css"),
                     "/workspaces.js": ("workspaces.js", "text/javascript"),
                     "/workspaces.css": ("workspaces.css", "text/css"),

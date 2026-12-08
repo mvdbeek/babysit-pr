@@ -40,6 +40,8 @@
     stamp,
     refreshButton,
   });
+  // Questions about a session shown alone (transcript-ask.js); made once markdown is.
+  let ask = null;
 
   function node(tag, text, className) {
     const element = document.createElement(tag);
@@ -1579,6 +1581,11 @@
   // A new width rewraps the text, and an opening dialog first gives the field a size.
   new ResizeObserver(fitMessage).observe(byId("ws-message"));
   function openComposer(entry) {
+    ask ??= window.transcriptAsk({ markdown });
+    // A session found by a search of every transcript, with no checkout to resume it in:
+    // Claude answers questions about its transcript instead.
+    if (entry.transcript) ask.open(Number(entry.transcript));
+    else ask.close();
     const form = byId("ws-message");
     // Never carried over: a box ticked for one agent must not quit another.
     byId("ws-message-quit").checked = false;
@@ -2974,8 +2981,9 @@
       if (session)
         option.textContent = (agent ? `● ${activity(agent)[0]} · ` : "") + sessionLabel(session);
     }
-    holder.hidden = !data;
-    byId("ws-live-agents").hidden = !data;
+    // A session shown alone from the store has no agent to show the state of.
+    holder.hidden = !data || Boolean(viewer.entry.transcript);
+    byId("ws-live-agents").hidden = holder.hidden;
     if (holder.hidden) return;
     const mine = shown ? live(shown) : undefined;
     const asked =
@@ -3832,6 +3840,7 @@
     );
   }
   byId("ws-viewer").addEventListener("close", () => {
+    ask?.close();
     const back = viewer && returnFocus();
     viewer = null;
     viewerRequest += 1; // Responses still on their way are dropped.

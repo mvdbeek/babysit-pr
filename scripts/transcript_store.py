@@ -297,20 +297,29 @@ class Store:
             )
         row.update(found)
 
-    def recorded(self, machine, root, limit):
+    def recorded(self, machine, root, limit, session=None):
         """The newest ``limit`` sessions kept for ``machine`` whose working directory is
-        ``root`` or below it, as dicts naming their file and agent; none without entries."""
+        ``root`` or below it, as dicts naming their file and agent; none without entries.
+        With ``session``, only those of that session ID."""
         root = root.rstrip("/") or "/"
         below = root.rstrip("/") + "/"
+        only = "" if session is None else " AND session=?"
         with self.db() as db:
             cursor = db.execute(
                 f"SELECT file, agent, {', '.join(SESSION_COLUMNS)}, raw_size FROM transcripts"
-                " WHERE machine=? AND (cwd=? OR (cwd>=? AND cwd<?)) AND (saved>0 OR EXISTS"
-                " (SELECT 1 FROM entries WHERE entries.transcript=-transcripts.id))"
+                f" WHERE machine=? AND (cwd=? OR (cwd>=? AND cwd<?)){only} AND (saved>0 OR"
+                " EXISTS (SELECT 1 FROM entries WHERE entries.transcript=-transcripts.id))"
                 " ORDER BY updated DESC LIMIT ?",
                 # Every path below the root sorts from "root/" up to "root0", the next
                 # character after the slash.
-                (machine, root, below, below[:-1] + "0", limit),
+                (
+                    machine,
+                    root,
+                    below,
+                    below[:-1] + "0",
+                    *(() if session is None else (session,)),
+                    limit,
+                ),
             )
             names = [column[0] for column in cursor.description]
             return [dict(zip(names, values, strict=True)) for values in cursor]

@@ -1007,6 +1007,35 @@ def test_a_broken_configuration_is_reported_without_raising(tmp_path):
     assert not plugin.enabled and "unavailable" in plugin.error
 
 
+def test_a_session_s_directory_names_the_row_of_the_checkout_that_holds_it(site):
+    plugin, *_ = site
+
+    def row(path, machine=None, **state):
+        key = f"m:{machine}:{path}" if machine else path
+        return {"key": key, "path": path, "machine": machine, "missing": False, **state}
+
+    plugin.value = {
+        **plugin.value,
+        "workspaces": [
+            row("/src/repo"),
+            row("/src/repo/sub"),
+            row("/src/gone", missing=True),
+            row("/src/repo", machine="mini"),
+            {**row("/src/space"), "key": "workspace:w1"},
+        ],
+    }
+    find = plugin.checkout_keys()
+    assert find("", "/src/repo") == "/src/repo"
+    assert find("", "/src/repo/lib") == "/src/repo"
+    assert find("", "/src/repo/sub/x") == "/src/repo/sub"
+    assert find("", "/src/repository") is None
+    assert find("", "/src/gone") is None and find("", "/src/space") is None
+    assert find("mini", "/src/repo/a") == "m:mini:/src/repo"
+    assert find("box", "/src/repo") is None and find("", None) is None
+    plugin.enabled = False
+    assert plugin.checkout_keys()("", "/src/repo") is None
+
+
 def test_the_cache_survives_a_restart_and_an_old_format_is_discarded(site):
     plugin, fake, *_ = site
     plugin._refresh()

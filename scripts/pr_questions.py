@@ -74,8 +74,8 @@ lists and fenced code blocks; no tables, images or HTML.
 ACTIVITY = {"Read": "Reading", "Grep": "Searching for", "Glob": "Listing"}
 
 
-def directory(home):
-    path = Path(home) / DIRECTORY
+def directory(home, name=DIRECTORY):
+    path = Path(home) / name
     path.mkdir(mode=0o700, exist_ok=True)
     return path
 
@@ -101,12 +101,18 @@ def enqueue(home, request, clone=None, client=None, now=None):
     is a local clone of its repository, if this machine has one; ``client`` the paired
     extension that asks, which alone may read the answer.
     """
-    now = time.time() if now is None else now
     if set(request) - {"url", "question", "history"}:
         raise ValueError("Invalid question")
-    url, question = request.get("url"), request.get("question")
+    url = request.get("url")
     if not isinstance(url, str) or not ITEM.fullmatch(url):
         raise ValueError("Ask about a GitHub pull request")
+    question, turns = asked(request)
+    return queue(home, {"client": client, "url": url, "clone": clone}, question, turns, now=now)
+
+
+def asked(request):
+    """A request's question and its conversation so far, checked and clipped."""
+    question = request.get("question")
     if not isinstance(question, str) or not question.strip():
         raise ValueError("Write a question")
     if len(question) > MAX_QUESTION:
@@ -121,6 +127,16 @@ def enqueue(home, request, clone=None, client=None, now=None):
         ):
             raise ValueError("Expected earlier questions and answers")
         turns.append({key: clipped(entry[key], MAX_HISTORY_TEXT) for key in ("question", "answer")})
+    return question.strip(), turns
+
+
+def queue(home, fields, question, turns, *, name=DIRECTORY, now=None, prepare=None):
+    """Write a question for the supervisor into the folder ``name``; answers its ID.
+
+    ``fields`` are what its worker needs to answer it. ``prepare(question ID)`` runs
+    once the question may be asked, before it is queued.
+    """
+    now = time.time() if now is None else now
     heartbeat = read(Path(home) / "heartbeat.json") or {}
     if not isinstance(heartbeat.get("time"), int | float) or now - heartbeat["time"] > (
         HEARTBEAT_STALE
@@ -129,7 +145,7 @@ def enqueue(home, request, clone=None, client=None, now=None):
             "The watcher's supervisor is not running, so nobody can answer. "
             "Start the watcher service."
         )
-    folder = directory(home)
+    folder = directory(home, name)
     question_id = uuid.uuid4().hex
     with QUEUE_LOCK:
         active = [
@@ -141,6 +157,8 @@ def enqueue(home, request, clone=None, client=None, now=None):
         ]
         if len(active) >= MAX_ACTIVE:
             raise ValueError(f"{len(active)} questions are being answered; wait for one to finish")
+        if prepare is not None:
+            prepare(question_id)
         sentry_llm.write_private(
             folder / f"{question_id}.json",
             {
@@ -148,10 +166,8 @@ def enqueue(home, request, clone=None, client=None, now=None):
                 "status": "pending",
                 "created_at": now,
                 "updated_at": now,
-                "client": client,
-                "url": url,
-                "clone": clone,
-                "question": question.strip(),
+                **fields,
+                "question": question,
                 "history": turns,
                 "answer": "",
                 "activity": [],
@@ -161,29 +177,29 @@ def enqueue(home, request, clone=None, client=None, now=None):
     return {"id": question_id}
 
 
-def owned(home, question_id, client):
+def owned(home, question_id, client, name=DIRECTORY):
     if not isinstance(question_id, str) or not QUESTION_ID.match(question_id):
         raise ValueError("Unknown question")
-    path = Path(home) / DIRECTORY / f"{question_id}.json"
+    path = Path(home) / name / f"{question_id}.json"
     entry = read(path)
     if not entry or entry.get("client") != client:
         raise ValueError("That question has expired; ask again")
     return path, entry
 
 
-def status(home, question_id, client=None):
+def status(home, question_id, client=None, name=DIRECTORY):
     """Where the answer is. Why it failed is ``failure``: the dashboard answers a result
     with an ``error`` as a failed request."""
-    _, entry = owned(home, question_id, client)
+    _, entry = owned(home, question_id, client, name)
     return {
         **{key: entry.get(key) for key in ("status", "answer", "activity")},
         "failure": entry.get("error"),
     }
 
 
-def cancel(home, question_id, client=None):
+def cancel(home, question_id, client=None, name=DIRECTORY):
     """Marks a question nobody waits for any more; the worker stops answering it."""
-    path, _ = owned(home, question_id, client)
+    path, _ = owned(home, question_id, client, name)
     sentry_llm.write_private(path.with_suffix(".cancel"), {"at": time.time()})
     return {"cancelled": True}
 
@@ -385,7 +401,14 @@ def inside(member, path):
 
 
 class Worker:
-    """Runs from the supervisor loop; each question is answered on its own thread."""
+    """Runs from the supervisor loop; each question is answered on its own thread.
+
+    A subclass answers another kind of question from a folder of its own (``FOLDER``),
+    with its own ``claude``; ``CHECKOUTS`` under it holds the folders Claude reads in.
+    """
+
+    FOLDER = DIRECTORY
+    KIND = "PR question"
 
     def __init__(self, home, answer=None, now=time.time):
         self.home = Path(home)
@@ -420,7 +443,7 @@ class Worker:
         sentry_llm.write_private(path, entry)
 
     def tick(self):
-        folder = self.home / DIRECTORY
+        folder = self.home / self.FOLDER
         if not folder.is_dir():
             return
         now = self.now()
@@ -432,7 +455,7 @@ class Worker:
             try:
                 self.check(path, now)
             except (TypeError, ValueError, OSError) as exc:
-                print(f"PR question {path.name} unreadable: {exc}", flush=True)
+                print(f"{self.KIND} {path.name} unreadable: {exc}", flush=True)
                 path.unlink(missing_ok=True)
         self.prune(folder / CHECKOUTS, now)
 
@@ -531,30 +554,13 @@ class Worker:
         else:
             workdir = directory(self.home) / "empty"
             workdir.mkdir(mode=0o700, exist_ok=True)
-        args = [
-            shutil.which("claude") or "claude",
-            "--print",
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--include-partial-messages",
-            "--restricted",
-            "--system-prompt",
-            SYSTEM,
-            "--tools",
-            "Read,Grep,Glob" if checkout is not None else "",
-            "--strict-mcp-config",
-            "--setting-sources",
-            "",
-            "--no-session-persistence",
-            "--disable-slash-commands",
-            "--permission-mode",
-            "dontAsk",
-            "--model",
-            MODEL,
-        ]
         self.activity(entry, update, "Thinking…")
+        args = claude_args(SYSTEM, "Read,Grep,Glob" if checkout is not None else "")
         result, detail = self.stream(args, prompt(entry, pr, checkout), workdir, entry, update)
+        return self.answered(result, detail, entry)
+
+    def answered(self, result, detail, entry):
+        """The answer Claude's result event gives, or why there is none."""
         if result is None:
             raise (
                 sentry_llm.LimitError(detail)
@@ -585,7 +591,7 @@ class Worker:
         ) as proc:
             assert proc.stdin and proc.stdout and proc.stderr
             self.groups[entry["id"]] = proc.pid
-            if (self.home / DIRECTORY / f"{entry['id']}.cancel").exists():
+            if (self.home / self.FOLDER / f"{entry['id']}.cancel").exists():
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.killpg(proc.pid, signal.SIGKILL)
 
@@ -643,6 +649,33 @@ class Worker:
         if timed_out.is_set():
             raise TimeoutError("Claude took too long to answer")
         return result, "".join(errors).strip()[-300:]
+
+
+def claude_args(system, tools):
+    """Claude answering on its own, with only ``tools`` (comma-separated, or none), which
+    ``--restricted`` keeps to its working directory, and nothing of the user's setup."""
+    return [
+        shutil.which("claude") or "claude",
+        "--print",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "--restricted",
+        "--system-prompt",
+        system,
+        "--tools",
+        tools,
+        "--strict-mcp-config",
+        "--setting-sources",
+        "",
+        "--no-session-persistence",
+        "--disable-slash-commands",
+        "--permission-mode",
+        "dontAsk",
+        "--model",
+        MODEL,
+    ]
 
 
 def described(block, root):
