@@ -5,7 +5,14 @@
 case ${0##*/} in
   claude) requested=Claude; option='--claude --claude-account <account|default>' ;;
   codex) requested=Codex; option=--codex ;;
-  agy) requested=Antigravity; option=--agy ;;
+  agy)
+    # babysit-bwrap binds sandbox-agy instead once this machine has ~/.gemini.
+    printf '%s\n' \
+      'babysit-bwrap: agy has not run on this machine yet, so this sandbox has no agy sign-in.' \
+      'Ask the user to run agy once in a terminal on this machine, outside any sandbox (ssh -t on a worker), and sign in there; do not sign in from a sandbox.' \
+      'Sandboxes started after that run agy with that sign-in. For a review from this one, request wt --review --agy -r OWNER/REPO -F BRIEF FULL_COMMIT_SHA REVIEW_BRANCH and have the user approve it in the dashboard Scheduled tab.' >&2
+    exit 2
+    ;;
   *) printf '%s\n' 'Invoke this diagnostic as claude, codex or agy.' >&2; exit 2 ;;
 esac
 printf '%s\n' \

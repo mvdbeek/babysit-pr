@@ -273,6 +273,14 @@ if [[ -n $config_var ]]; then
     die "the Antigravity CLI configuration must be $home/.gemini"
   fi
 fi
+# A Claude or Codex sandbox also gets this machine's agy, signed in outside the sandbox,
+# to ask it for a review or second opinion: ~/.gemini, with its sign-in, writable as in
+# agy's own launch, and what agy runs code from read-only (below). Never on a machine
+# where agy has never run, which has no ~/.gemini.
+agy_dir=
+if [[ $config_var == CLAUDE_CONFIG_DIR || $config_var == CODEX_HOME ]] && [[ -d $home/.gemini ]]; then
+  agy_dir=$(writable "$home/.gemini" .gemini)
+fi
 # The grants that reach beyond the sandbox, in a fixed order.
 granted=
 ((!docker)) || granted+=,docker
@@ -282,14 +290,19 @@ granted=${granted#,}
 # launch with them, of any agent of the same configuration, to run.
 command=("$@")
 # The other agents' CLIs, which a sandbox holds no account of: each is a diagnostic
-# pointing at cross-agent reviews (sandbox-other-agent).
+# pointing at cross-agent reviews (sandbox-other-agent). agy with this machine's
+# sign-in is instead sandbox-agy, which runs it without asking for permissions.
 other_agents=()
 case $config_var in
-  CLAUDE_CONFIG_DIR) other_agents=(codex agy) ;;
-  CODEX_HOME) other_agents=(claude agy) ;;
+  CLAUDE_CONFIG_DIR) other_agents=(codex) ;;
+  CODEX_HOME) other_agents=(claude) ;;
   AGY_HOME) other_agents=(claude codex) ;;
 esac
-for other_agent in ${other_agents[@]+"${other_agents[@]}"}; do
+[[ $config_var != CLAUDE_CONFIG_DIR && $config_var != CODEX_HOME ]] || [[ -n $agy_dir ]] ||
+  other_agents+=(agy)
+helpers=(${other_agents[@]+"${other_agents[@]}"})
+[[ -z $agy_dir ]] || helpers+=(agy)
+for other_agent in ${helpers[@]+"${helpers[@]}"}; do
   # Also diagnose an absolute CLI path when it is the command being launched.
   # Nested explicit paths still see the isolated HOME; the PATH helper below is
   # guidance, never a substitute for the broker/controller's authorization.
@@ -383,12 +396,14 @@ argv+=(--bind "$cache" "$cache")
 argv+=(--perms 0700 --dir "$cache/artifacts")
 [[ -z $scratch_id ]] || argv+=(--perms 0700 --dir "$cache/scratch/$scratch_id")
 [[ -z $config_var ]] || grant "$config_dir"
+[[ -z $agy_dir ]] || grant "$agy_dir"
 for real in ${granted_dirs[@]+"${granted_dirs[@]}"}; do
   # A grant holding the configuration could move it, read-only entries and all.
-  if [[ -n $config_var ]] &&
-    [[ $real == "$config_dir" || $config_dir == "$real"/* || $real == "$config_dir"/* ]]; then
-    die "refusing $real, which overlaps the agent configuration $config_dir"
-  fi
+  for held in ${config_var:+"$config_dir"} ${agy_dir:+"$agy_dir"}; do
+    if [[ $real == "$held" || $held == "$real"/* || $real == "$held"/* ]]; then
+      die "refusing $real, which overlaps the agent configuration $held"
+    fi
+  done
   grant "$real"
 done
 # Agents are told to leave what they make for the user in ~/src/agent-artefacts/outbox,
@@ -546,22 +561,16 @@ fi
 # every launch: settings and hooks, plugins, skills, commands, agents and instructions.
 # Missing ones become empty placeholders first, or an agent could create them for the
 # next launch to load; a link is refused, since binding it would follow it outside.
-if [[ -n $config_var ]]; then
-  if [[ $config_var == CLAUDE_CONFIG_DIR ]]; then
-    code=(settings.json CLAUDE.md agents commands hooks output-styles plugins rules session-env
-      skills workflows)
-  elif [[ $config_var == AGY_HOME ]]; then
-    # agy's settings (hooks and trusted folders), its MCP servers and plugin choices,
-    # instructions, skills and plugins. The sign-in, conversations and caches below
-    # antigravity-cli stay writable.
-    code=(GEMINI.md skills config/config.json config/mcp_config.json antigravity-cli/settings.json
-      antigravity-cli/builtin antigravity-cli/plugins)
-  else
-    code=(config.toml hooks.json AGENTS.md AGENTS.override.md packages plugins prompts rules
-      skills)
-  fi
-  for name in "${code[@]}"; do
-    path=$config_dir/$name
+# agy's settings (hooks and trusted folders), its MCP servers and plugin choices,
+# instructions, skills and plugins. The sign-in, conversations and caches below
+# antigravity-cli stay writable.
+agy_code=(GEMINI.md skills config/config.json config/mcp_config.json antigravity-cli/settings.json
+  antigravity-cli/builtin antigravity-cli/plugins)
+read_only_code() {
+  local dir=$1 name path placeholder
+  shift
+  for name in "$@"; do
+    path=$dir/$name
     if ((!print)) && [[ ! -e $path && ! -L $path ]]; then
       # Without following or replacing anything another sandbox creates meanwhile:
       # mkdir and a hard link from a fresh file both fail on any existing name.
@@ -570,7 +579,7 @@ if [[ -n $config_var ]]; then
         mkdir -m 0700 -- "${path%/*}" 2>/dev/null || true
       fi
       if [[ $name == *.* ]]; then
-        placeholder=$(mktemp "$config_dir/.babysit-placeholder.XXXXXX") || die "cannot create $path"
+        placeholder=$(mktemp "$dir/.babysit-placeholder.XXXXXX") || die "cannot create $path"
         [[ $name != *.json ]] || printf '{}\n' >>"$placeholder"
         ln "$placeholder" "$path" 2>/dev/null || true
         rm -f "$placeholder"
@@ -589,6 +598,17 @@ if [[ -n $config_var ]]; then
       argv+=(--ro-bind "$path" "$path")
     fi
   done
+}
+if [[ -n $config_var ]]; then
+  if [[ $config_var == CLAUDE_CONFIG_DIR ]]; then
+    read_only_code "$config_dir" settings.json CLAUDE.md agents commands hooks output-styles \
+      plugins rules session-env skills workflows
+  elif [[ $config_var == AGY_HOME ]]; then
+    read_only_code "$config_dir" "${agy_code[@]}"
+  else
+    read_only_code "$config_dir" config.toml hooks.json AGENTS.md AGENTS.override.md packages \
+      plugins prompts rules skills
+  fi
   # On a worker, the deployed babysit-pr (bound read-only below) is this configuration's
   # babysit-pr skill. The skill sync never copies that one (RESERVED_SKILLS), so a link
   # to the deployed copy is made here, or repointed if it leads elsewhere. A folder of that
@@ -599,6 +619,7 @@ if [[ -n $config_var ]]; then
     ln -sfn -- "$deployed" "$link" 2>/dev/null || true
   fi
 fi
+[[ -z $agy_dir ]] || read_only_code "$agy_dir" "${agy_code[@]}"
 
 # Read-only system. Merged-/usr links stay links.
 for path in /usr /bin /sbin /lib /lib32 /lib64 /libx32 /opt; do
@@ -640,11 +661,12 @@ if [[ -f $home/.config/babysit-pr/worker.json && ${self%/*} == */scripts ]]; the
   argv+=(--ro-bind "$deployed" "$deployed")
 fi
 
-if ((${#other_agents[@]})); then
+if ((${#helpers[@]})); then
   argv+=(--dir /tmp/babysit-bin)
-  for other_agent in "${other_agents[@]}"; do
+  for other_agent in ${other_agents[@]+"${other_agents[@]}"}; do
     argv+=(--ro-bind "${self%/*}/sandbox-other-agent" "/tmp/babysit-bin/$other_agent")
   done
+  [[ -z $agy_dir ]] || argv+=(--ro-bind "${self%/*}/sandbox-agy" /tmp/babysit-bin/agy)
 fi
 
 for name in PATH HOME TERM LANG USER ${env_pass[@]+"${env_pass[@]}"}; do
@@ -684,7 +706,7 @@ argv+=(--setenv XDG_CACHE_HOME "$cache" --setenv UV_CACHE_DIR "$cache/uv"
   --setenv GALAXY_VIRTUAL_ENV "$cache/scratch/$scratch_id/galaxy-venv"
   --setenv UV_PROJECT_ENVIRONMENT "$cache/scratch/$scratch_id/venv"
   --setenv TOX_WORK_DIR "$cache/scratch/$scratch_id/tox")
-((!${#other_agents[@]})) || argv+=(--setenv PATH "/tmp/babysit-bin:${PATH:-/usr/bin:/bin}")
+((!${#helpers[@]})) || argv+=(--setenv PATH "/tmp/babysit-bin:${PATH:-/usr/bin:/bin}")
 [[ -z $config_var || $config_var == AGY_HOME ]] || argv+=(--setenv "$config_var" "$config_dir")
 ((!gpg)) || argv+=(--setenv GNUPGHOME "$gnupghome")
 # Inside, $HOME is empty: a worker's agent learns it is on one from this, set last so

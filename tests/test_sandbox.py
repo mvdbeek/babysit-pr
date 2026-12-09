@@ -1739,6 +1739,89 @@ def cross_agent(checkout):
     return run, env, claude, codex, default, named
 
 
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_claude_and_codex_get_this_machines_signed_in_agy(checkout, agent):
+    worktree, _, home = checkout
+    config = home / f".{agent}"
+    config.mkdir()
+    option = "claude-config-dir" if agent == "claude" else "codex-home"
+    other = "codex" if agent == "claude" else "claude"
+    env = environment(home)
+    # Before agy has run here there is no ~/.gemini: agy is the diagnostic.
+    argv = printed(worktree, env, f"--{option}={config}", agent)
+    helpers = dict((t, s) for s, t in pairs(argv, "--ro-bind") if t.startswith("/tmp/babysit-bin/"))
+    assert sorted(helpers) == ["/tmp/babysit-bin/agy", f"/tmp/babysit-bin/{other}"]
+    assert helpers["/tmp/babysit-bin/agy"] == str(SCRIPTS / "sandbox-other-agent")
+    gemini = home / ".gemini"
+    assert not gemini.exists()
+
+    (gemini / "antigravity-cli").mkdir(parents=True)
+    (gemini / "antigravity-cli" / "antigravity-oauth-token").write_text("secret")
+    argv = printed(worktree, env, f"--{option}={config}", agent)
+    # Its sign-in, conversations and caches writable, as in agy's own launch...
+    assert (str(gemini),) * 2 in grants(argv)
+    read_only = [target for source, target in pairs(argv, "--ro-bind") if source == target]
+    assert sorted(path for path in read_only if path.startswith(str(gemini))) == sorted(
+        str(gemini / name) for name in AGY_CODE
+    )
+    # ...and agy on PATH is the helper that runs it without asking.
+    helpers = dict((t, s) for s, t in pairs(argv, "--ro-bind") if t.startswith("/tmp/babysit-bin/"))
+    assert helpers == {
+        "/tmp/babysit-bin/agy": str(SCRIPTS / "sandbox-agy"),
+        f"/tmp/babysit-bin/{other}": str(SCRIPTS / "sandbox-other-agent"),
+    }
+    assert dict(pairs(argv, "--setenv"))["PATH"].startswith("/tmp/babysit-bin:")
+    assert (
+        printed(worktree, env, f"--{option}={config}", "/usr/bin/agy")[-1] == "/tmp/babysit-bin/agy"
+    )
+    # No grant may hold it, and agy's own launch still gets only Claude's and Codex's diagnostics.
+    message = refused(worktree, env, f"--{option}={config}", f"--add-dirs={gemini}", agent)
+    assert "protected" in message or "overlaps" in message
+    argv = printed(worktree, env, f"--agy-home={gemini}", "agy")
+    assert not any(s.endswith("sandbox-agy") for s, _ in pairs(argv, "--ro-bind"))
+
+
+@pytest.fixture
+def sandbox_agy(tmp_path):
+    """sandbox-agy as the sandbox runs it: from /tmp/babysit-bin, before a fake agy."""
+    real = tmp_path / "bin"
+    real.mkdir()
+    (real / "agy").write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+    (real / "agy").chmod(0o755)
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"PATH": f"/tmp/babysit-bin:{real}:/usr/bin:/bin", "HOME": str(home)}
+
+    def run(*args):
+        return subprocess.run(
+            [str(SCRIPTS / "sandbox-agy"), *args], env=env, capture_output=True, text=True
+        )
+
+    return run, home
+
+
+def test_sandbox_agy_runs_the_signed_in_agy_without_asking(sandbox_agy):
+    run, home = sandbox_agy
+    # Never the sign-in flow from inside a sandbox.
+    result = run("-p", "Review the patch")
+    assert result.returncode == 2 and not result.stdout
+    assert "not signed in" in result.stderr and "outside any sandbox" in result.stderr
+    token = home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+    token.parent.mkdir(parents=True)
+    token.write_text("secret")
+    result = run("-p", "Review the patch")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "--dangerously-skip-permissions",
+        "-p",
+        "Review the patch",
+    ]
+    # Subcommands take it too, and it is never given twice.
+    assert run("models").stdout.splitlines() == ["--dangerously-skip-permissions", "models"]
+    twice = run("-p", "x", "--dangerously-skip-permissions").stdout.splitlines()
+    assert twice == ["-p", "x", "--dangerously-skip-permissions"]
+
+
 def test_cross_agent_diagnostic_with_sanitized_home(cross_agent, checkout, tmp_path):
     _, env, claude, codex, _, _ = cross_agent
     worktree, _, home = checkout
