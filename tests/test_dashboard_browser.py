@@ -3687,6 +3687,34 @@ def test_a_transcript_opened_before_the_first_turn_appears_once_recorded(
     expect(page.locator("#ws-viewer-meta")).to_contain_text("Claude session s1")
 
 
+def test_a_compaction_summary_starts_folded(page, dashboard_site, workspace_routes):
+    url, _ = dashboard_site
+    session = {"id": "s1", "agent": "claude", "updated": 1, "size": 1, "title": "Fix it"}
+    text = "Summary:\n1. **Primary Request**: rename the flag"
+    entries = [
+        {"role": "user", "kind": "prompt", "text": "Fix it", "time": None},
+        {"role": "user", "kind": "notice", "text": "Conversation compacted", "time": None},
+        {"role": "user", "kind": "compaction", "text": text, "time": None},
+    ]
+    data = {"sessions": [session], "session": session, "entries": entries, "start": 0}
+    page.route(
+        "**/api/workspace-transcript?*", lambda route: route.fulfill(json=data | {"total": 3})
+    )
+    page.goto(url + "/#prs")
+    page.locator("#pr-list tr").first.get_by_role("button", name="Transcript", exact=True).click()
+    viewer = page.locator("#ws-viewer")
+    expect(viewer.locator(".ws-note")).to_contain_text("Conversation compacted")
+    # Only the prompt the developer typed reads as one.
+    expect(viewer.locator(".ws-msg-who")).to_have_text(["Prompt"])
+    folded = viewer.locator("details.ws-compaction")
+    expect(folded.locator("summary")).to_contain_text("Compaction summary")
+    expect(folded.locator("summary")).to_contain_text("7 words")
+    expect(folded).not_to_have_attribute("open", re.compile(".*"))
+    expect(folded.get_by_text("rename the flag")).to_be_hidden()
+    folded.locator("summary").click()
+    expect(folded.locator("strong", has_text="Primary Request")).to_be_visible()
+
+
 COMMENT_DIFF = {
     "scope": "branch",
     "note": None,

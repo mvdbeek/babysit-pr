@@ -1219,6 +1219,7 @@
     output: "Command output",
     notification: "Notification",
     notice: "Claude Code",
+    compaction: "Compaction summary",
     error: "Turn failed",
   };
   // Questions an agent asked ------------------------------------------------------
@@ -1462,6 +1463,21 @@
       viewer.nodes[index] = card;
     });
   }
+  // What Claude Code kept of the conversation before a compaction: long, and typed by
+  // no one, so it starts folded.
+  function compactionEntry(entry) {
+    const item = node("details", undefined, "ws-compaction");
+    const summary = node("summary");
+    const words = entry.text.split(/\s+/).filter(Boolean).length;
+    summary.append(
+      node("strong", USER_KINDS.compaction),
+      node("span", plural(words, "word", "words"), "ws-tool-brief"),
+    );
+    const when = stamp(entry.time);
+    if (when) summary.append(when);
+    item.append(summary, markdown(entry.text, "ws-msg-text ws-md"));
+    return item;
+  }
   function transcriptEntry(entry, agent) {
     if (entry.role === "tool" && entry.questions) return questionCard(entry);
     if (entry.role === "tool") {
@@ -1479,6 +1495,7 @@
       return item;
     }
     const kind = entry.role === "user" ? entry.kind || "prompt" : null;
+    if (kind === "compaction") return compactionEntry(entry);
     if (kind === "notification" || kind === "notice" || kind === "error") {
       const item = node("div", undefined, "ws-note");
       const when = stamp(entry.time);

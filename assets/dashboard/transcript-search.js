@@ -10,6 +10,7 @@
     output: "Command output",
     notification: "Notification",
     notice: "Claude Code",
+    compaction: "Compaction summary",
     error: "Turn failed",
   };
   // Only the newest search may render.

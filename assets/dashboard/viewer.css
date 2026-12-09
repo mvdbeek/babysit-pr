@@ -512,13 +512,15 @@ button.ws-live-settings:not(:disabled)::after {
   white-space: normal;
   line-height: 1.5;
 }
-.ws-tool {
+.ws-tool,
+.ws-compaction {
   border: 1px solid var(--line);
   border-radius: 8px;
   font-size: 13px;
   overflow: hidden;
 }
-.ws-tool > summary {
+.ws-tool > summary,
+.ws-compaction > summary {
   display: flex;
   align-items: baseline;
   gap: 8px;
@@ -526,15 +528,22 @@ button.ws-live-settings:not(:disabled)::after {
   cursor: pointer;
   white-space: nowrap;
 }
-.ws-tool > summary::before {
+.ws-tool > summary::before,
+.ws-compaction > summary::before {
   content: "▸";
   color: var(--muted);
 }
-.ws-tool[open] > summary::before {
+.ws-tool[open] > summary::before,
+.ws-compaction[open] > summary::before {
   content: "▾";
 }
-.ws-tool > summary::-webkit-details-marker {
+.ws-tool > summary::-webkit-details-marker,
+.ws-compaction > summary::-webkit-details-marker {
   display: none;
+}
+.ws-compaction > .ws-md {
+  padding: 2px 12px 8px;
+  border-top: 1px solid var(--line);
 }
 .ws-tool-about {
   flex: 0 1 auto;
