@@ -20,6 +20,7 @@ import dashboard
 import herdr_handoff
 import pr_workspaces
 import pytest
+import remote_probe
 import workspace_overview as wso
 import workspace_viewer as wso_viewer
 from conftest import install_fakes
@@ -2168,7 +2169,7 @@ def test_an_agent_still_busy_after_esc_is_not_quit(quitting, monkeypatch):
         (None, stop_request(extra=1), "Invalid quit"),
         (None, stop_request(pane=""), "Invalid quit"),
         (None, stop_request(workspace="w9"), "not open"),
-        ({"agent": "aider"}, stop_request(), "Only Claude and Codex"),
+        ({"agent": "aider"}, stop_request(), "Only Claude, Codex and agy"),
         ({"root": True}, stop_request(), "root process; quitting it would close the pane"),
         ({"twice": True}, stop_request(), "Could not identify the agent's process"),
         ({"draft": True}, stop_request(), "composer holds a draft"),
@@ -2987,6 +2988,39 @@ def test_a_codex_session_resumes_without_the_shared_background_server(exited):
         "--",
         "go on",
     ]
+
+
+def test_an_agy_conversation_resumes_by_its_id(exited, tmp_path, monkeypatch):
+    import sqlite3
+
+    import agent_messages
+    import agy_cli
+
+    state, _, checkout, home = exited
+    sid = "c0ffee00-0000-4000-8000-00000000a6e1"
+    app = tmp_path / "agy"
+    monkeypatch.setattr(remote_probe, "agy_app", lambda: app)
+    app.mkdir()
+    with sqlite3.connect(app / "conversation_summaries.db") as db:
+        db.execute(
+            "CREATE TABLE conversation_summaries (conversation_id text, workspace_uris text,"
+            " parent_conversation_id text, nesting_depth integer, agent_name text)"
+        )
+        db.execute(
+            "INSERT INTO conversation_summaries VALUES (?, ?, '', 0, '')",
+            (sid, json.dumps([checkout.resolve().as_uri()])),
+        )
+    transcript = agy_cli.transcript(sid)
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text(
+        json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "Fix it"}) + "\n"
+    )
+    listed = {s["id"]: s for s in agent_messages.sessions("w1", home)}
+    assert listed[sid]["agent"] == "agy" and listed[sid]["title"] == "Fix it"
+    value = agent_messages.send({"workspace": "w1", "resume": sid, "text": "go on"}, home)
+    assert value["resumed"] == sid
+    line = read(state)["runs"][0][1]
+    assert line.startswith("agy ") and f"--conversation {sid}" in line
 
 
 def test_a_session_open_elsewhere_gets_the_message_there(exited):

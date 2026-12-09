@@ -9,8 +9,13 @@ import threading
 import time
 from pathlib import Path
 
+import agy_cli
 import claude_accounts
 
+# The agents a workspace can start, and how the dashboard names them.
+AGENTS = ("codex", "claude", "agy")
+LABELS = {"codex": "Codex", "claude": "Claude", "agy": "Antigravity"}
+UNKNOWN_AGENT = "Select Codex, Claude or Antigravity"
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}")
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"]
@@ -21,6 +26,11 @@ VERSION_RECHECK = 600
 # Seconds `codex --version` may take to answer.
 VERSION_TIMEOUT = 3
 REMEMBERED = "codex-models.json"
+# Where agy's model list is kept between dashboard restarts, how long one is used
+# before `agy models` is asked again (in the background), and how long it may take.
+AGY_MODELS = "agy-models.json"
+AGY_REFRESH = 3600
+AGY_TIMEOUT = 30
 # Reasoning efforts a launch left on Default uses: a global one and one per repository.
 DEFAULTS = "effort-defaults.json"
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
@@ -29,6 +39,8 @@ _version_lock = threading.Lock()
 # Saves read, change and rewrite the defaults file; concurrent requests take turns.
 _defaults_lock = threading.Lock()
 _version: dict = {}
+_agy_lock = threading.Lock()
+_agy: dict = {}
 
 
 def codex_version():
@@ -104,6 +116,79 @@ def remembered(home, version):
     return None
 
 
+def agy_lines(output):
+    """Picker entries from ``agy models`` output: one ``id<TAB>label`` line per model.
+
+    agy names an effort in most model ids (``…-high``), so a listed model takes no
+    separate effort; Default still takes one, through ``--effort``.
+    """
+    found: list[dict] = []
+    for line in output.splitlines():
+        slug, _, label = line.partition("\t")
+        slug, label = slug.strip(), label.strip()
+        if label and MODEL.fullmatch(slug) and all(m["id"] != slug for m in found):
+            found.append({"id": slug, "label": label[:80], "efforts": []})
+    return found
+
+
+def _refresh_agy(home):
+    """Ask the installed ``agy`` for its models; never anything but the official CLI."""
+    path = shutil.which("agy")
+    models = None
+    if path:
+        try:
+            output = subprocess.run(
+                [path, "models"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=AGY_TIMEOUT,
+                check=False,
+            ).stdout
+            models = agy_lines(output) or None
+        except (OSError, subprocess.SubprocessError):
+            pass
+    with _agy_lock:
+        _agy.update(running=False, checked=time.monotonic())
+        if models is not None:
+            _agy["models"] = models
+    if models is not None and home:
+        kept = Path(home) / AGY_MODELS
+        temporary = kept.with_name(f".{kept.name}.{os.getpid()}.{threading.get_ident()}")
+        try:
+            temporary.write_text(json.dumps({"models": models}))
+            temporary.replace(kept)
+        except OSError:
+            temporary.unlink(missing_ok=True)
+
+
+def agy_models(home=None):
+    """The models ``agy models`` last listed, refreshed in the background when stale.
+
+    A request never waits for agy, which asks its service over the network: until the
+    first answer the list is the one kept under ``home``, or empty (Default only).
+    """
+    with _agy_lock:
+        if "models" not in _agy and home:
+            try:
+                kept = json.loads((Path(home) / AGY_MODELS).read_text()).get("models")
+                _agy["models"] = [
+                    m
+                    for m in kept
+                    if isinstance(m, dict)
+                    and isinstance(m.get("id"), str)
+                    and MODEL.fullmatch(m["id"])
+                    and isinstance(m.get("label"), str)
+                ]
+            except (OSError, ValueError, AttributeError, TypeError):
+                pass
+        stale = time.monotonic() - _agy.get("checked", -AGY_REFRESH) >= AGY_REFRESH
+        if stale and not _agy.get("running") and shutil.which("agy"):
+            _agy["running"] = True
+            threading.Thread(target=_refresh_agy, args=(home,), daemon=True).start()
+        return [{"id": m["id"], "label": m["label"], "efforts": []} for m in _agy.get("models", [])]
+
+
 def remember(home, version, models):
     if remembered(home, version) == models:
         return
@@ -117,7 +202,8 @@ def remember(home, version, models):
 
 
 def catalog(home=None):
-    """Use Codex's local picker cache, and documented Claude Code model aliases.
+    """Use Codex's local picker cache, documented Claude Code model aliases, and the
+    models the installed ``agy`` lists (``agy_models``).
 
     A missing/malformed cache leaves Default available. Cache schema is private,
     so accept only validated picker entries and never infer a default from order.
@@ -170,6 +256,10 @@ def catalog(home=None):
                 for name in ("fable", "opus", "sonnet", "haiku")
             ],
             "efforts": CLAUDE_EFFORTS,
+        },
+        "agy": {
+            "models": agy_models(home),
+            "efforts": [e for e in EFFORTS if e in agy_cli.EFFORTS],
         },
     }
 

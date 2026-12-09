@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Linux agent sandbox: bubblewrap behind Agent Safehouse's grant options.
 #
-#   babysit-bwrap [--add-dirs=A:B] [--claude-config-dir=D | --codex-home=D]
+#   babysit-bwrap [--add-dirs=A:B] [--claude-config-dir=D | --codex-home=D | --agy-home=D]
 #                 [--env-pass=X,Y] [--enable=docker,playwright,gpg] [--print-argv] [--] command...
 #
 # Deny by default: a read-only system, an empty $HOME and /tmp (fresh directories on
@@ -43,7 +43,7 @@ tiocsti=/proc/sys/dev/tty/legacy_tiocsti
 while (($#)); do
   option=$1
   case $option in
-    --add-dirs | --env-pass | --enable | --claude-config-dir | --codex-home)
+    --add-dirs | --env-pass | --enable | --claude-config-dir | --codex-home | --agy-home)
       (($# > 1)) || die "$option needs a value"
       shift
       option="$option=$1"
@@ -54,10 +54,15 @@ while (($#)); do
   case $option in
     --add-dirs=*) IFS=: read -r -a more <<<"${option#*=}" && add_dirs+=(${more[@]+"${more[@]}"}) ;;
     --env-pass=*) IFS=, read -r -a more <<<"${option#*=}" && env_pass+=(${more[@]+"${more[@]}"}) ;;
-    --claude-config-dir=* | --codex-home=*)
+    --claude-config-dir=* | --codex-home=* | --agy-home=*)
       [[ -z $config_var ]] || die "only one agent configuration directory is allowed"
-      config_var=CLAUDE_CONFIG_DIR
-      [[ $option == --claude-config-dir=* ]] || config_var=CODEX_HOME
+      case $option in
+        --claude-config-dir=*) config_var=CLAUDE_CONFIG_DIR ;;
+        --codex-home=*) config_var=CODEX_HOME ;;
+        # The Antigravity CLI reads no variable for its directory: it is always
+        # $HOME/.gemini, so this name only marks the configuration here and is never set.
+        *) config_var=AGY_HOME ;;
+      esac
       config_dir=${option#*=}
       ;;
     --enable=*)
@@ -131,13 +136,13 @@ resolve() {
 # Never writable, nor any directory holding one: credentials, babysit's own state and
 # launchers, toolchains that also run outside, herdr's and herdr-core's sockets (which drive
 # unsandboxed panes), the agent homes (each binds only as its own --claude-config-dir or
-# --codex-home, below), and shell, session, service and git startup files, all of
+# --codex-home or --agy-home, below), and shell, session, service and git startup files, all of
 # which run or authorize code outside.
 protected=()
 for path in .ssh .gnupg .config/gh .sentryclirc .config/matrix-commander .config/tack .config/babysit-pr .local/state/babysit-pr .local/bin \
   .local/share/babysit-pr \
   .local/share/uv .local/share/claude .nvm .npm-global .docker .config/herdr .config/herdr-core .local/state/herdr-core \
-  .local/share/herdr-core .claude .codex \
+  .local/share/herdr-core .claude .codex .gemini \
   .cache/babysit-sandbox .bashrc .bashrc.d .bash_aliases .bash_profile .bash_login \
   .bash_logout .profile .inputrc .zshenv .zprofile .zshrc .zlogin .zlogout .config/fish \
   .tmux.conf .config/tmux .pam_environment .config/systemd .local/share/systemd \
@@ -253,12 +258,20 @@ argv=(bwrap --die-with-parent ${session[@]+"${session[@]}"} --unshare-pid --unsh
   --bind "$run/home" "$home")
 
 if [[ -n $config_var ]]; then
-  own=.claude
-  [[ $config_var == CLAUDE_CONFIG_DIR ]] || own=.codex
+  case $config_var in
+    CLAUDE_CONFIG_DIR) own=.claude ;;
+    CODEX_HOME) own=.codex ;;
+    AGY_HOME) own=.gemini ;;
+  esac
   real=$(writable "$config_dir" "$own")
   # Exporting a missing one would point the agent at the empty home.
   [[ -n $real ]] || die "the agent configuration directory $config_dir does not exist"
   config_dir=$real
+  # agy finds its directory through $HOME alone: any other would leave it signed out.
+  if [[ $config_var == AGY_HOME && $config_dir != "$real_home/.gemini" &&
+    $config_dir != "$(resolve "$home/.gemini")" ]]; then
+    die "the Antigravity CLI configuration must be $home/.gemini"
+  fi
 fi
 # The grants that reach beyond the sandbox, in a fixed order.
 granted=
@@ -268,17 +281,22 @@ granted=${granted#,}
 # Everything below must keep a launch without these grants from leaving code for a
 # launch with them, of any agent of the same configuration, to run.
 command=("$@")
-other_agent=
-if [[ -n $config_var ]]; then
-  other_agent=codex
-  [[ $config_var == CLAUDE_CONFIG_DIR ]] || other_agent=claude
+# The other agents' CLIs, which a sandbox holds no account of: each is a diagnostic
+# pointing at cross-agent reviews (sandbox-other-agent).
+other_agents=()
+case $config_var in
+  CLAUDE_CONFIG_DIR) other_agents=(codex agy) ;;
+  CODEX_HOME) other_agents=(claude agy) ;;
+  AGY_HOME) other_agents=(claude codex) ;;
+esac
+for other_agent in ${other_agents[@]+"${other_agents[@]}"}; do
   # Also diagnose an absolute CLI path when it is the command being launched.
   # Nested explicit paths still see the isolated HOME; the PATH helper below is
   # guidance, never a substitute for the broker/controller's authorization.
   if [[ ${command[0]##*/} == "$other_agent" ]]; then
     command=("/tmp/babysit-bin/$other_agent" "${command[@]:1}")
   fi
-fi
+done
 if [[ -n $granted && $config_var == CLAUDE_CONFIG_DIR ]]; then
   # Claude rewrites .claude.json all the time, so it stays writable, and the MCP servers
   # any agent of the account adds there start with Claude: a granted Claude starts none.
@@ -471,8 +489,11 @@ fi
 broker=
 credential_dir=
 if [[ -f $home/.config/babysit-pr/worker.json && -n $config_var ]]; then
-  agent=claude
-  [[ $config_var == CLAUDE_CONFIG_DIR ]] || agent=codex
+  case $config_var in
+    CLAUDE_CONFIG_DIR) agent=claude ;;
+    AGY_HOME) agent=agy ;;
+    *) agent=codex ;;
+  esac
   credential_args=()
   if [[ -n ${HC_TERMINAL_ID:-} ]] || [[ ${HERDR_ENV:-} == 1 && -n ${HERDR_PANE_ID:-} ]]; then
     credential_dir=$credential_root/${run##*/}
@@ -529,6 +550,12 @@ if [[ -n $config_var ]]; then
   if [[ $config_var == CLAUDE_CONFIG_DIR ]]; then
     code=(settings.json CLAUDE.md agents commands hooks output-styles plugins rules session-env
       skills workflows)
+  elif [[ $config_var == AGY_HOME ]]; then
+    # agy's settings (hooks and trusted folders), its MCP servers and plugin choices,
+    # instructions, skills and plugins. The sign-in, conversations and caches below
+    # antigravity-cli stay writable.
+    code=(GEMINI.md skills config/config.json config/mcp_config.json antigravity-cli/settings.json
+      antigravity-cli/builtin antigravity-cli/plugins)
   else
     code=(config.toml hooks.json AGENTS.md AGENTS.override.md packages plugins prompts rules
       skills)
@@ -538,6 +565,10 @@ if [[ -n $config_var ]]; then
     if ((!print)) && [[ ! -e $path && ! -L $path ]]; then
       # Without following or replacing anything another sandbox creates meanwhile:
       # mkdir and a hard link from a fresh file both fail on any existing name.
+      # A nested name (agy's) is one level down; a parent that is a link fails the bind.
+      if [[ $name == */* && ! -e ${path%/*} && ! -L ${path%/*} ]]; then
+        mkdir -m 0700 -- "${path%/*}" 2>/dev/null || true
+      fi
       if [[ $name == *.* ]]; then
         placeholder=$(mktemp "$config_dir/.babysit-placeholder.XXXXXX") || die "cannot create $path"
         [[ $name != *.json ]] || printf '{}\n' >>"$placeholder"
@@ -563,7 +594,7 @@ if [[ -n $config_var ]]; then
   # to the deployed copy is made here, or repointed if it leads elsewhere. A folder of that
   # name is left alone. Agents cannot change the link: the skills folder is read-only inside.
   link=$config_dir/skills/babysit-pr
-  if ((!print)) && [[ -f $home/.config/babysit-pr/worker.json && ${self%/*} == */scripts ]] &&
+  if ((!print)) && [[ $config_var != AGY_HOME ]] && [[ -f $home/.config/babysit-pr/worker.json && ${self%/*} == */scripts ]] &&
     [[ (-L $link && $(readlink -- "$link") != "$deployed") || (! -e $link && ! -L $link) ]]; then
     ln -sfn -- "$deployed" "$link" 2>/dev/null || true
   fi
@@ -609,9 +640,11 @@ if [[ -f $home/.config/babysit-pr/worker.json && ${self%/*} == */scripts ]]; the
   argv+=(--ro-bind "$deployed" "$deployed")
 fi
 
-if [[ -n $other_agent ]]; then
-  argv+=(--dir /tmp/babysit-bin
-    --ro-bind "${self%/*}/sandbox-other-agent" "/tmp/babysit-bin/$other_agent")
+if ((${#other_agents[@]})); then
+  argv+=(--dir /tmp/babysit-bin)
+  for other_agent in "${other_agents[@]}"; do
+    argv+=(--ro-bind "${self%/*}/sandbox-other-agent" "/tmp/babysit-bin/$other_agent")
+  done
 fi
 
 for name in PATH HOME TERM LANG USER ${env_pass[@]+"${env_pass[@]}"}; do
@@ -651,8 +684,8 @@ argv+=(--setenv XDG_CACHE_HOME "$cache" --setenv UV_CACHE_DIR "$cache/uv"
   --setenv GALAXY_VIRTUAL_ENV "$cache/scratch/$scratch_id/galaxy-venv"
   --setenv UV_PROJECT_ENVIRONMENT "$cache/scratch/$scratch_id/venv"
   --setenv TOX_WORK_DIR "$cache/scratch/$scratch_id/tox")
-[[ -z $other_agent ]] || argv+=(--setenv PATH "/tmp/babysit-bin:${PATH:-/usr/bin:/bin}")
-[[ -z $config_var ]] || argv+=(--setenv "$config_var" "$config_dir")
+((!${#other_agents[@]})) || argv+=(--setenv PATH "/tmp/babysit-bin:${PATH:-/usr/bin:/bin}")
+[[ -z $config_var || $config_var == AGY_HOME ]] || argv+=(--setenv "$config_var" "$config_dir")
 ((!gpg)) || argv+=(--setenv GNUPGHOME "$gnupghome")
 # Inside, $HOME is empty: a worker's agent learns it is on one from this, set last so
 # no --env-pass value can clear it, and pr_supervisor refuses to register watches there.

@@ -503,6 +503,7 @@ def test_a_handoff_names_both_conversations_and_the_controller_picks_the_watchs(
     assert request["sessions"] == {
         "claude": "11111111-1111-4111-8111-111111111111",
         "codex": watched["sid"],
+        "agy": None,
     }
     machine = supervisor.machines.resolve(watched["home"], "box")
     db = supervisor.open_db(watched["home"])
@@ -578,7 +579,9 @@ def test_handoff_inside_a_sandbox_goes_through_its_broker(watched, broker, tmp_p
         )
 
     refused = handoff(watched["tree"])
-    assert refused.returncode == 1 and "registered Codex or Claude conversation" in refused.stdout
+    assert (
+        refused.returncode == 1 and "registered Codex, Claude or agy conversation" in refused.stdout
+    )
     elsewhere = watched["worker"] / "src" / "repo"
     refused = handoff(elsewhere, CODEX_THREAD_ID=watched["sid"])
     assert "worktree this sandbox was given" in json.loads(refused.stdout)["error"]

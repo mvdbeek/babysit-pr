@@ -15,6 +15,7 @@ import pytest
 import remote_probe
 import safe_git
 import sandbox
+import workspace_agents
 
 GH = """import json,os,sys,subprocess
 from pathlib import Path
@@ -246,6 +247,8 @@ AGENT = """import json,os,sys
 from pathlib import Path
 if sys.argv[1:] == ['--version']:
     print(os.environ.get('FAKE_AGENT_VERSION', 'fixture-cli 0.0.1')); sys.exit()
+if sys.argv[1:] == ['models']:
+    print('fixture-agy-high\tFixture (High)'); sys.exit()
 if sys.argv[1:] in (['auth', 'status'], ['login', 'status']):
     ok = os.environ.get('FAKE_AGENT_AUTH', '1') == '1'
     print(json.dumps({'loggedIn': ok})); sys.exit(0 if ok else 1)
@@ -255,7 +258,8 @@ if os.environ.get('FAKE_HC_TERMINAL'):
  t=next(x for x in data['hc']['terminals'] if x['address']==os.environ['FAKE_HC_TERMINAL'])
  name=Path(sys.argv[0]).name
  t['foreground']={'pid':t['pid']+500,'name':name,'argv':[name,*sys.argv[1:]],'cwd':os.getcwd()}
- t['status']={'state':'working','app':'claude-code' if name == 'claude' else 'codex'}; t['status_ms']=1
+ # agy reports no status; it is told by its program's name.
+ if name != 'agy': t['status']={'state':'working','app':'claude-code' if name == 'claude' else 'codex'}; t['status_ms']=1
  t['task']=sys.argv[-1]
  t['env']={k:os.environ[k] for k in ('SAFE_ENABLE','SAFEHOUSE_ADD_DIRS','CLAUDE_CONFIG_DIR') if k in os.environ}
  for flag in ('resume','--resume'):
@@ -338,6 +342,7 @@ FAKES = {
     "cmux": CMUX,
     "codex": AGENT,
     "claude": AGENT,
+    "agy": AGENT,
 }
 
 
@@ -416,6 +421,15 @@ def own_sandbox_cache(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def no_agy_side_effects(monkeypatch):
+    """Launches never mark folders trusted in a real agy configuration, and the model
+    picker never asks a real `agy` for its models; the agy tests turn each back on."""
+    monkeypatch.setenv("BABYSIT_AGY_TRUST", "0")
+    monkeypatch.setattr(workspace_agents, "_agy", {})
+    monkeypatch.setattr(workspace_agents, "_refresh_agy", lambda home: None)
+
+
+@pytest.fixture(autouse=True)
 def no_claude_trust(monkeypatch):
     """Launches never mark folders trusted in the user's real Claude config; the trust
     tests turn it back on against a fake home."""
@@ -446,6 +460,8 @@ def safehouse_sandbox(monkeypatch, tmp_path_factory):
             # The fake hc's terminals name made-up process ids; a real process that
             # happens to have one must never be taken for what runs in them.
             "import hc_panes\nhc_panes.processes = lambda: []\n"
+            # Nor does a dashboard ask a real `agy` for its models.
+            "import workspace_agents\nworkspace_agents._refresh_agy = lambda home: None\n"
         )
     paths = [str(site), *filter(None, [os.environ.get("PYTHONPATH")])]
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join(paths))

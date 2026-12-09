@@ -589,6 +589,7 @@ def test_a_linux_workers_launch_line_runs_its_babysit_bwrap():
         "claude_home": "/home/b/.claude/accounts/work",
         "claude_env": "/home/b/.claude/accounts/work",
         "codex_home": "/home/b/.codex",
+        "agy_home": "/home/b/.gemini",
         "launcher": "/home/b/b/scripts/babysit-bwrap",
     }
     job = {
@@ -697,6 +698,7 @@ def test_worker_paths_with_control_characters_are_refused(bad):
         "claude_home": None,
         "claude_env": None,
         "codex_home": "/home/u/.codex",
+        "agy_home": "/home/u/.gemini",
         "launcher": None,
     }
     remote_probe.validate_cron_checkout(found)

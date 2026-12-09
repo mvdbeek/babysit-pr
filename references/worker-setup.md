@@ -309,6 +309,13 @@ claude-account login <name>                # a named account; see "Known gaps"
 babysit-bwrap --claude-config-dir="$HOME/.claude/accounts/<name>" -- true
 ```
 
+**The Antigravity CLI (agy).** To run agy on a worker, install Google's `agy` there and
+run it once from an interactive `ssh -t` session to sign in; `agy models` then lists
+models instead of "Please sign in". The sign-in stays in that worker's `~/.gemini`:
+babysit never copies it from another machine, and never reads it (the Antigravity
+terms allow its credentials only in the official CLI, for one person). Without it,
+New task still offers the worker for agy, and the launched agy asks to sign in.
+
 **Claude accounts.** Name the worker's accounts like the controller's (for example
 `claude-account login oss` and `claude-account login psu`), so a job saved on the
 controller with an account finds the same name on the worker; each lives in

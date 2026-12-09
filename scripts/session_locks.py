@@ -3,7 +3,7 @@
 A repair holds its session's flock for as long as its agent runs. There is one lease
 per (machine, session), owned by the controller: every supervisor home on it contends
 for the same lock. A local session (``machine`` None) keeps its lock beside the agent's
-own store, under ``CLAUDE_CONFIG_DIR`` or ``CODEX_HOME``. A session on a worker machine
+own store, under ``CLAUDE_CONFIG_DIR``, ``CODEX_HOME`` or agy's ``~/.gemini``. A session on a worker machine
 is locked on the controller instead, so its guardian is still local and the flock is
 released when the guardian dies. Locks are keyed by machine, so one session id recorded
 on two machines takes two leases; nothing here stops a conversation copied to another
@@ -21,6 +21,7 @@ import os
 import uuid
 from pathlib import Path
 
+import agy_cli
 import machines
 
 
@@ -41,6 +42,8 @@ def path(agent, session_id, config_dir=None, machine=None):
         import claude_runner
 
         lock_home = Path(config_dir or claude_runner.config_home()) / "babysit-pr-locks"
+    elif agent == "agy":
+        lock_home = agy_cli.app_dir() / "babysit-pr-locks"
     else:
         lock_home = (
             Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "babysit-pr-locks"

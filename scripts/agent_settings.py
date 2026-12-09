@@ -1,8 +1,8 @@
-"""The model and reasoning effort a running Claude or Codex agent uses.
+"""The model and reasoning effort a running Claude, Codex or agy agent uses.
 
 Its command line says what it was started with, as `wt` passes it. What that leaves
 out, the agent's configured default, its transcript's newest turn says: a Codex turn
-context names both, a Claude reply only its model. Transcripts are read from their end,
+context names both, a Claude or agy reply only its model. Transcripts are read from their end,
 and only again once they change.
 """
 
@@ -12,6 +12,7 @@ import os
 import threading
 from pathlib import Path
 
+import agy_cli
 import claude_accounts
 import workspace_viewer
 import wt
@@ -36,7 +37,7 @@ def from_argv(argv, kind):
             value = next(words, "")
         if name == "--model" or (name == "-m" and kind == "codex"):
             model = value
-        elif name == "--effort" and kind == "claude":
+        elif name == "--effort" and kind in {"claude", "agy"}:
             effort = value
         elif name in {"-c", "--config"} and kind == "codex":
             key, _, setting = value.partition("=")
@@ -48,7 +49,11 @@ def from_argv(argv, kind):
 
 
 def checked(model, effort, kind):
-    efforts = wt.EFFORTS | (wt.CODEX_EFFORTS if kind == "codex" else set())
+    efforts = (
+        agy_cli.EFFORTS
+        if kind == "agy"
+        else wt.EFFORTS | (wt.CODEX_EFFORTS if kind == "codex" else set())
+    )
     return {
         "model": model if isinstance(model, str) and wt.MODEL.fullmatch(model) else "",
         "effort": effort if effort in efforts else "",
@@ -72,6 +77,11 @@ def from_text(text, kind):
                 # Claude Code's own notices are recorded as replies of "<synthetic>".
                 if item.get("type") == "assistant" and model and not model.startswith("<"):
                     return checked(model, "", kind)
+        elif kind == "agy" and '"PLANNER_RESPONSE"' in line:
+            with contextlib.suppress(ValueError):
+                item = json.loads(line)
+                if item.get("type") == "PLANNER_RESPONSE" and item.get("model"):
+                    return checked(item["model"], "", kind)
     return checked("", "", kind)
 
 

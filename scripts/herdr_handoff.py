@@ -19,6 +19,7 @@ import time
 import uuid
 from pathlib import Path
 
+import agy_cli
 import hc
 import hc_panes
 import machines
@@ -57,11 +58,21 @@ class Unreachable(RuntimeError):
 
 # Which TUI a watch was registered from: the conversation ID its CLI exports to
 # child processes, the foreground executable name, and the human label.
-AGENTS = {
+AGENTS: dict[str, dict[str, str | None]] = {
     "codex": dict(env="CODEX_THREAD_ID", process="codex", label="Codex"),
     "claude": dict(env="CLAUDE_CODE_SESSION_ID", process="claude", label="Claude"),
+    # agy exports no conversation ID: the conversation it holds open in the worktree
+    # (``agy_cli.latest_session``) names it instead.
+    "agy": dict(env=None, process="agy", label="Antigravity"),
 }
 CLAUDE_EXIT_HINT = "Press Ctrl-D again to exit"
+AGY_EXIT_HINT = "press ctrl+d again to exit"
+# What agy's footer, below its composer, says while it is not free to exit: a turn
+# runs (or a menu is open), messages wait in its queue, background tasks run, whose end
+# can resume the turn.
+AGY_BUSY = ("esc to cancel", "Press up to edit queued messages", "task(s) · /tasks")
+# A queued message, listed above the composer.
+AGY_QUEUED = "(alt+m to send immediately)"
 RULE = re.compile(r"^\s*─+\s*$")
 
 
@@ -91,7 +102,8 @@ def result(*args, machine: machines.Machine | None = None):
     data = json.loads(herdr(*args, machine=machine))
     if data.get("error"):
         raise RuntimeError(str(data["error"]))
-    return data["result"]
+    # herdr names no agy's session; babysit fills it in from agy's own state there.
+    return agy_cli.with_sessions(data["result"], machine)
 
 
 def inspect(pane, machine=None):
@@ -122,6 +134,9 @@ def latest_turn(rollout, session_id, agent="codex", machine=None, home=None):
         return found["turn"], found["complete"]
     if agent == "claude":
         return latest_claude_turn(rollout, session_id)
+    if agent == "agy":
+        with Path(rollout).open() as stream:
+            return remote_probe.agy_turn(stream, session_id)
     return latest_codex_turn(rollout, session_id)
 
 
@@ -136,32 +151,47 @@ def latest_claude_turn(transcript, session_id):
         return remote_probe.claude_turn(stream, session_id)
 
 
-def styled_chars(line: str) -> list[tuple[str, bool]]:
-    """Retain faint style so a user-typed placeholder is not mistaken for empty input."""
+def styled_chars(line: str, grey: bool = False) -> list[tuple[str, bool]]:
+    """Retain faint style so a user-typed placeholder is not mistaken for empty input.
+
+    With ``grey``, text in the terminal's grey (colour 8: SGR 90, or 38;5;8 as herdr
+    writes it) counts as faint too: agy draws its placeholder that way, and typed text
+    in the default colour or, for a slash command, in blue.
+    """
     out: list[tuple[str, bool]] = []
-    faint, position = False, 0
+    faint, dim, position = False, False, 0
     for match in SGR.finditer(line):
-        out.extend((c, faint) for c in line[position : match.start()])
+        out.extend((c, faint or (grey and dim)) for c in line[position : match.start()])
         codes = [int(c or 0) for c in match.group(1).split(";")]
         i = 0
         while i < len(codes):
             code = codes[i]
             if code in (38, 48, 58) and i + 1 < len(codes):
+                if code == 38:
+                    dim = codes[i + 1] == 5 and codes[i + 2 : i + 3] == [8]
                 i += 5 if codes[i + 1] == 2 else 3
                 continue
-            if code in (0, 22):
+            if code == 0:
+                faint = dim = False
+            elif code == 22:
                 faint = False
             elif code == 2:
                 faint = True
+            elif code == 90:
+                dim = True
+            elif 30 <= code <= 37 or code == 39 or 91 <= code <= 97:
+                dim = False
             i += 1
         position = match.end()
-    out.extend((c, faint) for c in line[position:])
+    out.extend((c, faint or (grey and dim)) for c in line[position:])
     return out
 
 
 def empty_composer(screen, agent="codex"):
     if agent == "claude":
         return empty_claude_composer(screen)
+    if agent == "agy":
+        return agy_composer(screen) == ""
     return empty_codex_composer(screen)
 
 
@@ -223,13 +253,30 @@ def claude_composer(screen):
     any wrapped lines: the slash-command menu Claude may draw under it ("❯ /exit  Exit
     the CLI") marks its selection with "❯" too, right below the composer's lower rule.
     """
+    return ruled_composer(screen, "❯")
+
+
+def agy_composer(screen):
+    """The text in agy's composer, as ``claude_composer`` reads Claude's: a ">" line
+    between rules, whose grey text is agy's placeholder. Below the lower rule agy may
+    list its background tasks, set off by a rule of their own, or its slash-command menu
+    ("> /exit  Exit the CLI"), which no rule closes."""
+    return ruled_composer(screen, ">", grey=True)
+
+
+def composer(screen, agent):
+    """The text in a Claude's or agy's composer; None for any other layout."""
+    return agy_composer(screen) if agent == "agy" else claude_composer(screen)
+
+
+def ruled_composer(screen, mark, grey=False):
     styled = screen.splitlines()
     lines = [SGR.sub("", line) for line in styled]
 
     def typed(line):
-        return "".join(c for c, dim in styled_chars(line) if not dim).strip()
+        return "".join(c for c, dim in styled_chars(line, grey) if not dim).strip()
 
-    prompts = [index for index, line in enumerate(lines) if line.lstrip().startswith("❯")]
+    prompts = [index for index, line in enumerate(lines) if line.lstrip().startswith(mark)]
     for prompt in reversed(prompts):
         if prompt == 0 or not RULE.fullmatch(lines[prompt - 1]):
             continue
@@ -241,13 +288,13 @@ def claude_composer(screen):
     return None
 
 
-def unwrapped_composer(screen):
-    """Claude's composer text without whitespace, or None for any other layout.
+def unwrapped_composer(screen, agent="claude"):
+    """Claude's (or agy's) composer text without whitespace, or None for any other layout.
 
     A narrow pane wraps a line mid-word ("❯ /ex", then "it"), which claude_composer
     joins with a space; a check for an exact typed command must not see it.
     """
-    shown = claude_composer(screen)
+    shown = composer(screen, agent)
     return None if shown is None else "".join(shown.split())
 
 
@@ -287,10 +334,23 @@ def verify_screen(target, info, screen, *, confirming=False):
         raise RuntimeError("Queued input or background work is visible; agent left open")
     if (CLAUDE_EXIT_HINT in plain and not confirming) or "Press Ctrl-C again" in plain:
         raise RuntimeError("Exit keys are already being pressed in this pane; handoff cancelled")
+    if agent == "agy":
+        # The footer is what follows the last rule.
+        lines = plain.splitlines()
+        rules = [index for index, line in enumerate(lines) if RULE.match(line)]
+        footer = "\n".join(lines[rules[-1] + 1 :] if rules else lines[-3:])
+        if AGY_QUEUED in plain or any(hint in footer for hint in AGY_BUSY):
+            raise RuntimeError(
+                "Queued input, background tasks or a running turn is visible; agent left open"
+            )
+        if AGY_EXIT_HINT in footer:
+            raise RuntimeError(
+                "Exit keys are already being pressed in this pane; handoff cancelled"
+            )
     # herdr-core holds what it submits while a person has an unsent draft, and its
     # screens carry no styles to tell a draft from a placeholder: nothing to judge here.
     if styled_screens() and not empty_composer(screen, agent):
-        prompt_char = "❯" if agent == "claude" else "›"
+        prompt_char = {"claude": "❯", "agy": ">"}.get(agent, "›")
         prompts = [
             line.lstrip()[1:].strip()
             for line in plain.splitlines()
@@ -356,8 +416,14 @@ def schedule(db, home, args):
     agent = job.get("agent", "codex")
     spec = AGENTS.get(agent)
     if spec is None:
-        raise ValueError("Automatic initial exit supports Codex and Claude; exit manually first")
-    if machine is None and os.environ.get(spec["env"]) != job["session_id"]:
+        raise ValueError(
+            "Automatic initial exit supports Codex, Claude and agy; exit manually first"
+        )
+    # agy names no conversation to the commands it runs: the one it holds open in the
+    # worktree must be the watch's.
+    if machine is None and job["session_id"] != (
+        agy_cli.latest_session(job["cwd"]) if agent == "agy" else os.environ.get(spec["env"] or "")
+    ):
         raise ValueError(f"Schedule the handoff from the registered {spec['label']} conversation")
     if job["status"] not in {"awaiting_release", "paused"}:
         raise ValueError("Watch must be awaiting release or paused before handoff")
@@ -536,21 +602,24 @@ def send_exit(target, expected, before, owned, save, machine=None, home=None, *,
     before it can read that worker. Enter follows only once the composer holds exactly
     /exit, so it never answers a dialog that opened meanwhile. ``typed`` asks a Claude on
     this machine the same way, for a caller without a transcript turn to check against.
+    An agy is always asked so.
 
-    On herdr-core every Claude is asked with /exit, submitted whole (``submit_exit``):
-    there is no composer to read back and no second key.
+    On herdr-core every Claude and agy is asked with /exit, submitted whole
+    (``submit_exit``): there is no composer to read back and no second key.
     """
     agent = target.get("agent", "codex")
     pane = target["pane_id"]
-    whole = agent == "claude" and not styled_screens()
-    typed = agent == "claude" and (typed or machine is not None or whole)
+    # agy is always asked with /exit: its typed composer can be read back, and no
+    # second key has to follow in time.
+    whole = agent in {"claude", "agy"} and not styled_screens()
+    typed = agent == "agy" or (agent == "claude" and (typed or machine is not None or whole))
     if whole:
         owned()
         submit_exit(pane, machine)
     elif typed:
         herdr("pane", "send-text", pane, sandbox.typed("/exit"), machine=machine)
         typed_by = time.monotonic() + TYPED_EXIT_WAIT
-        while (shown := unwrapped_composer(read_screen(pane, machine))) != "/exit":
+        while (shown := unwrapped_composer(read_screen(pane, machine), agent)) != "/exit":
             if time.monotonic() >= typed_by:
                 # Only the /exit typed here is taken back, and only from the composer: a
                 # draft beside it stays, and no key goes to a dialog.

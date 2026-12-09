@@ -4,6 +4,7 @@ it (``hc_panes``), and dashboard launches that end up in hc terminals.
 Everything runs against the fake ``hc`` in ``conftest``; no real core is touched.
 """
 
+import fcntl
 import json
 import os
 import subprocess
@@ -440,6 +441,31 @@ def test_a_workers_agent_is_found_under_its_sandbox_launcher(fake_tools, tmp_pat
     [agent] = hc_panes.run(["agent", "list"], "Box")["agents"]
     assert (agent["agent"], agent["agent_status"]) == ("claude", "idle")
     assert agent["agent_session"]["value"] == SESSION
+
+
+def test_an_agy_terminal_names_the_conversation_agy_runs_in_its_directory(
+    fake_tools, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    opened(checkout)
+    hc_panes.run(["pane", "run", "t1", "agy --dangerously-skip-permissions"], None)
+    # agy exports no conversation id: its own record for the directory stands in, only
+    # while it holds that conversation's presence lock.
+    state = tmp_path / "home/.gemini/antigravity-cli"
+    (state / "cache").mkdir(parents=True)
+    (state / "cache/last_conversations.json").write_text(json.dumps({str(checkout): SESSION}))
+    # The presence file stays behind after agy exits; only agy's lock on it counts.
+    (state / "presence").mkdir()
+    presence = state / "presence" / f"{SESSION}.lock"
+    presence.write_text("")
+    [agent] = hc_panes.run(["agent", "list"], None)["agents"]
+    assert agent["agent"] == "agy" and "agent_session" not in agent
+    with presence.open() as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        [agent] = hc_panes.run(["agent", "list"], None)["agents"]
+    assert agent["agent_session"] == {"agent": "agy", "kind": "id", "value": SESSION}
 
 
 def test_this_machines_sessions_are_read_from_the_agents_themselves(

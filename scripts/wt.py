@@ -24,6 +24,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple, Protocol, TextIO
 
+import agy_cli
 import claude_accounts
 import machines
 import remote_probe
@@ -117,6 +118,7 @@ WT_OPTIONS = frozenset(
     {
         "--codex",
         "--claude",
+        "--agy",
         "--docker",
         "--model",
         "--effort",
@@ -183,6 +185,7 @@ to it: wt() { local d; d="$(WT_MULTIPLEXER=none command wt "$@")" && cd "$d"; }
 options:
   --codex       start Codex in the left pane
   --claude      start Claude in the left pane (default)
+  --agy         start the Antigravity CLI (agy) in the left pane
   --claude-account <name>  use a named Claude login (or default)
   --permission-mode auto  run Claude in its auto permission mode inside the sandbox,
                 instead of bypassing its permission checks (Claude only)
@@ -269,10 +272,10 @@ examples:
 
 WTI_HELP = """\
 usage:
-  wti [--codex|--claude] [-r repo] [--name name] [--no-focus] <issue-number|issue-url> [branch-name]
-  wri [--codex|--claude] [-r repo] <issue-number|issue-url> [branch-name]
-  wtissue [--codex|--claude] [-r repo] <issue-number|issue-url> [branch-name]
-  wt [--codex|--claude] [-r repo] issue <issue-number|issue-url> [branch-name]
+  wti [--codex|--claude|--agy] [-r repo] [--name name] [--no-focus] <issue-number|issue-url> [branch-name]
+  wri [--codex|--claude|--agy] [-r repo] <issue-number|issue-url> [branch-name]
+  wtissue [--codex|--claude|--agy] [-r repo] <issue-number|issue-url> [branch-name]
+  wt [--codex|--claude|--agy] [-r repo] issue <issue-number|issue-url> [branch-name]
 
 Create or open a worktree for a GitHub issue. If branch-name is omitted,
 the branch is generated from the issue number and title (issue-<number>-<slug>).
@@ -280,6 +283,7 @@ the branch is generated from the issue number and title (issue-<number>-<slug>).
 options:
   --codex       start Codex in the left pane
   --claude      start Claude in the left pane (default)
+  --agy         start the Antigravity CLI (agy) in the left pane
   --claude-account <name>  use a named Claude login (or default)
   --permission-mode auto  run Claude in its auto permission mode inside the sandbox,
                 instead of bypassing its permission checks (Claude only)
@@ -313,8 +317,8 @@ options:
 
 WTPR_HELP = """\
 usage:
-  wtpr [--codex|--claude] [-r repo] [--name name] [--no-focus] <pr-number|pr-url>
-  wt [--codex|--claude] [-r repo] <pr-number>
+  wtpr [--codex|--claude|--agy] [-r repo] [--name name] [--no-focus] <pr-number|pr-url>
+  wt [--codex|--claude|--agy] [-r repo] <pr-number>
 
 Create or open a worktree for a GitHub pull request. PRs from forks are
 handled by fetching the PR branch from the contributor repository.
@@ -322,6 +326,7 @@ handled by fetching the PR branch from the contributor repository.
 options:
   --codex       start Codex in the left pane
   --claude      start Claude in the left pane (default)
+  --agy         start the Antigravity CLI (agy) in the left pane
   --claude-account <name>  use a named Claude login (or default)
   --permission-mode auto  run Claude in its auto permission mode inside the sandbox,
                 instead of bypassing its permission checks (Claude only)
@@ -509,6 +514,8 @@ def parse_args(
             options.agent = "codex"
         elif flag == "--claude":
             options.agent = "claude"
+        elif flag == "--agy":
+            options.agent = "agy"
         elif flag == "--docker":
             options.docker = True
         elif flag == "--no-focus":
@@ -568,6 +575,10 @@ def validate_agent_options(agent: str, model: str, effort: str, permission_mode:
         if agent != "claude":
             raise WtError(f"wt: --permission-mode {permission_mode} is for Claude only")
     if not effort:
+        return
+    if agent == "agy":
+        if effort not in agy_cli.EFFORTS:
+            raise WtError("wt: unsupported Antigravity effort")
         return
     if effort in CODEX_EFFORTS:
         if agent != "codex":
@@ -677,6 +688,7 @@ def sanitize_session_name(name: str) -> str:
 UNSANDBOXED_FLAGS = {
     "claude": "--dangerously-skip-permissions",
     "codex": "--dangerously-bypass-approvals-and-sandbox",
+    "agy": agy_cli.SKIP_PERMISSIONS,
 }
 
 
@@ -823,7 +835,10 @@ def agent_command(
         confined,
         permission_mode,
     )
-    if prompt:
+    if prompt and agent == "agy":
+        # agy takes its first interactive prompt as an option's value, not an argument.
+        command = f'{command} -i "$(cat {shlex.quote(stage(prompt))})"'
+    elif prompt:
         # `--` stops variadic options from swallowing the prompt.
         separator = " --" if extra else ""
         command = f'{command}{separator} "$(cat {shlex.quote(stage(prompt))})"'
@@ -840,6 +855,8 @@ def agent_command(
     sandbox.typed(command)  # The staged paths and account prefix as well.
     if directory and agent == "claude":
         claude_accounts.trust(claude_config_dir or claude_accounts.current_home(), directory)
+    elif directory and agent == "agy":
+        agy_cli.trust(directory)
     return command
 
 
@@ -1101,7 +1118,7 @@ def launch_request(command: str, options: Options, repo: str, machine: str) -> d
     import remote_probe  # The branch names a worker's probe takes, as New task checks them.
 
     validate_agent_options(options.agent, options.model, options.effort, options.permission_mode)
-    if options.agent not in ("codex", "claude"):
+    if options.agent not in ("codex", "claude", "agy"):
         raise WtError(f"{command}: unknown agent {options.agent}")
     if len(options.positional) < 2:
         raise NotForWorker("a worker takes only a new branch from a base (wt <base> <branch>)")
@@ -2760,15 +2777,19 @@ class Tool:
             for agent, name in SESSION_ENV
             if SESSION.fullmatch(value := self.env.get(name) or "")
         ]
+        # agy names its conversation to no command: the one it holds open here.
+        if not sessions and (found := agy_cli.latest_session(os.getcwd())):
+            sessions = [("agy", found)]
         if not sessions:
             raise WtError(
-                "wt: start sub-tasks from a Claude or Codex conversation "
+                "wt: start sub-tasks from a Claude, Codex or agy conversation "
                 "(CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID names it)"
             )
         agent, session = sessions[0]
         homes = {
             "claude": self.env.get("CLAUDE_CONFIG_DIR") or os.path.join(self.home, ".claude"),
             "codex": self.env.get("CODEX_HOME") or os.path.join(self.home, ".codex"),
+            "agy": os.path.join(self.home, ".gemini"),
         }
         return {
             "cwd": os.path.realpath(os.getcwd()),

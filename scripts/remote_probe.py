@@ -25,6 +25,7 @@ import re
 import selectors
 import shutil
 import signal
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -32,6 +33,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import urllib.parse
 import zlib
 from collections.abc import Callable
 from functools import partial
@@ -39,6 +41,7 @@ from pathlib import Path
 from typing import Any
 
 PROTOCOL = "babysit-probe-1"
+AGENT_NAMES = ("claude", "codex", "agy")
 MAX_STDOUT = 8 * 1024 * 1024
 MAX_STDERR = 4096
 MAX_CHANGES = 1000
@@ -583,11 +586,12 @@ def transcript_updates(paths, src, files, cwd_of):
     return updates
 
 
-def session_updates(sessions, projects, rollouts):
+def session_updates(sessions, projects, rollouts, brain=None):
     """When each agent session last wrote its transcript, by session ID.
 
     ``sessions`` are (agent, session ID, working directory) triples, ``projects`` the
-    Claude project stores and ``rollouts`` the Codex session store, or None. Claude names
+    Claude project stores, ``rollouts`` the Codex session store and ``brain`` agy's, or
+    None. agy keeps a conversation's transcript under its ID. Claude names
     a transcript after its session, in the folder named after the directory it started
     in, so the working directory finds it with one stat; the other folders are searched
     only when that misses. A session with no transcript in these stores is left out,
@@ -622,6 +626,9 @@ def session_updates(sessions, projects, rollouts):
             session = next((s for s in codex if file.stem.endswith(f"-{s}")), None)
             if session:
                 note(session, file, rollouts)
+    for agent, session, _ in sessions:
+        if agent == "agy" and brain is not None and UUID.fullmatch(session):
+            note(session, Path(brain).joinpath(session, *AGY_TRANSCRIPT), brain)
     return updates
 
 
@@ -1175,11 +1182,15 @@ def first_turn(lines, agent, marker):
     """A transcript's first prompt turn, a scheduled brief, and whether it names ``marker``.
 
     Codex may record the prompt on either side of its turn's start; Claude's prompt is
-    its turn.
+    its turn, and so is agy's.
     """
     turn, marked = None, False
     for item in records(lines):
         payload = item.get("payload") or {}
+        if agent == "agy":
+            if agy_prompted(item):
+                return agy_turn_id(item), marker in str(item.get("content") or "")
+            continue
         if agent == "claude":
             content = (item.get("message") or {}).get("content")
             blocks = content if isinstance(content, list) else []
@@ -1201,6 +1212,292 @@ def first_turn(lines, agent, marker):
         elif kind == ("response_item", "message") and payload.get("role") == "user":
             marked = marked or marker in block_text(payload.get("content"))
     return turn, marked
+
+
+# The Antigravity CLI keeps one JSON object per step of a conversation in
+# brain/<id>/.system_generated/logs/transcript_full.jsonl, written as each step finishes.
+# What a person typed is wrapped in <USER_REQUEST>, with metadata agy adds after it.
+AGY_REQUEST = re.compile(r"<USER_REQUEST>\n?(.*?)\n?</USER_REQUEST>", re.S)
+
+
+def agy_prompt(content):
+    """The text of an agy ``USER_INPUT`` step as it was typed, without agy's additions."""
+    if not isinstance(content, str):
+        return ""
+    found = AGY_REQUEST.search(content)
+    return (found.group(1) if found else content).strip()
+
+
+# Print mode with a JSON schema prompts the model again, as a user step, when a reply
+# called no tool; no person wrote it, and the turn it is part of goes on.
+AGY_NUDGE = "You did not call any tools."
+
+
+def agy_prompted(item):
+    """Whether an agy step is a prompt someone gave: not agy's own nudge."""
+    return item.get("type") == "USER_INPUT" and not agy_prompt(item.get("content")).startswith(
+        AGY_NUDGE
+    )
+
+
+def agy_turn_id(item):
+    """The turn an agy ``USER_INPUT`` step starts, named by its step."""
+    return f"step-{item.get('step_index')}"
+
+
+def agy_final(item):
+    """Whether an agy model step ends its turn: it calls no tool, or only ``finish``
+    (how print mode with a JSON schema ends one)."""
+    calls = item.get("tool_calls")
+    calls = calls if isinstance(calls, list) else []
+    return item.get("type") == "PLANNER_RESPONSE" and all(
+        isinstance(call, dict) and call.get("name") == "finish" for call in calls
+    )
+
+
+def agy_turn(lines, session_id=None):
+    """The current turn of an agy transcript's ``lines``, and its final response once a
+    model step ended it (``agy_final``).
+
+    A step that calls tools reopens the turn; tool output, errors and system notices
+    leave it as it is. agy's transcript does not repeat the conversation id, which its
+    path names, so ``session_id`` is not checked here.
+    """
+    turn, complete = None, None
+    for item in records(lines):
+        kind = item.get("type")
+        if agy_prompted(item):
+            turn, complete = agy_turn_id(item), None
+        elif turn is None or kind != "PLANNER_RESPONSE":
+            continue
+        elif agy_final(item):
+            text = item.get("content")
+            text = text if isinstance(text, str) else ""
+            if not text.strip() and item.get("tool_calls"):
+                # A finish call carries its outcome as arguments instead.
+                args = item["tool_calls"][-1].get("args") or {}
+                text = json.dumps(args, ensure_ascii=False)
+            complete = text
+        else:
+            complete = None
+    if turn is None:
+        raise RuntimeError("Cannot identify the current turn in the registered transcript")
+    return turn, complete
+
+
+# --- the Antigravity CLI's own state on this machine ---------------------------------
+#
+# Read only: agy's conversation index, its per-directory record of the newest
+# conversation, its transcripts and the locks it holds. Never its sign-in
+# (``antigravity-oauth-token``): each machine signs agy in itself.
+
+
+def agy_app():
+    """Where agy keeps its state: ``~/.gemini/antigravity-cli``. agy has no documented
+    variable that moves it, so it always follows ``$HOME``."""
+    return Path(os.path.expanduser("~")) / ".gemini" / "antigravity-cli"
+
+
+def agy_brain():
+    """Where agy keeps each conversation's working files, its transcript among them."""
+    return agy_app() / "brain"
+
+
+# A conversation's transcript below ``agy_brain()``: one JSON object per step, appended
+# by agy as each step finishes, in the form agy itself shows a conversation's history.
+AGY_TRANSCRIPT = (".system_generated", "logs", "transcript_full.jsonl")
+
+
+def agy_transcript(session):
+    """The transcript agy writes for conversation ``session``."""
+    if not isinstance(session, str) or not UUID.fullmatch(session):
+        raise ValueError("Expected an Antigravity conversation ID")
+    return agy_brain().joinpath(session, *AGY_TRANSCRIPT)
+
+
+def agy_transcript_session(file):
+    """The conversation a transcript path names, None unless it is one of agy's."""
+    file = Path(file)
+    if ".." in file.parts or len(file.parents) < 4 or file.parents[3] != agy_brain():
+        return None
+    if file.parts[-len(AGY_TRANSCRIPT) :] != AGY_TRANSCRIPT:
+        return None
+    return file.parents[2].name if UUID.fullmatch(file.parents[2].name) else None
+
+
+def agy_workspaces(raw):
+    """The local paths of a conversation's ``workspace_uris`` (a JSON list of file URIs)."""
+    try:
+        uris = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    paths = []
+    for uri in uris if isinstance(uris, list) else []:
+        if not isinstance(uri, str):
+            continue
+        parsed = urllib.parse.urlparse(uri)
+        if parsed.scheme == "file" and parsed.path.startswith("/"):
+            paths.append(Path(urllib.parse.unquote(parsed.path)))
+    return paths
+
+
+def agy_conversations(session=None):
+    """agy's own summary rows, of every conversation or of ``session``, read through a
+    read-only connection: babysit never writes to agy's index."""
+    index = agy_app() / "conversation_summaries.db"
+    if not index.is_file():
+        return []
+    query = (
+        "SELECT conversation_id, workspace_uris, parent_conversation_id, nesting_depth"
+        " FROM conversation_summaries"
+    )
+    try:
+        with contextlib.closing(
+            sqlite3.connect(f"{index.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
+        ) as db:
+            db.row_factory = sqlite3.Row
+            if session is None:
+                rows = db.execute(query).fetchall()
+            else:
+                rows = db.execute(query + " WHERE conversation_id = ?", (session,)).fetchall()
+    except sqlite3.Error:
+        return []
+    return [dict(row) for row in rows]
+
+
+def agy_top_level(row):
+    """Whether a summary row is a conversation of its own, not a subagent's."""
+    return (
+        row is not None and not row.get("parent_conversation_id") and not row.get("nesting_depth")
+    )
+
+
+def agy_details(path):
+    """Session ID, working directory and first prompt of an agy transcript, as the
+    viewer lists sessions: its workspace from agy's index, as the transcript names none.
+    A subagent's conversation is no session of its own."""
+    session = agy_transcript_session(path)
+    rows = agy_conversations(session) if session else []
+    workspaces = (
+        agy_workspaces(rows[0]["workspace_uris"]) if rows and agy_top_level(rows[0]) else []
+    )
+    if not workspaces:
+        return None
+    title = None
+    with open_transcript(path) as stream:
+        for item in records(transcript_lines(stream)):
+            if agy_prompted(item):
+                title = agy_prompt(item.get("content")) or None
+                break
+    return {"agent": "agy", "id": session, "cwd": os.path.realpath(workspaces[0]), "title": title}
+
+
+def agy_conversations_in(cwd):
+    """Top-level conversations whose workspace is the directory ``cwd``."""
+    root = os.path.realpath(cwd)
+    return [
+        row["conversation_id"]
+        for row in agy_conversations()
+        if agy_top_level(row)
+        and any(os.path.realpath(p) == root for p in agy_workspaces(row["workspace_uris"]))
+    ]
+
+
+def agy_session_info(session, cwd):
+    """What a watch records for agy conversation ``session``, checked against ``cwd``.
+
+    The conversation must be a top-level one (not a subagent's), saved by this
+    machine's agy, and opened on the worktree or a directory inside it.
+    """
+    if not isinstance(session, str) or not UUID.fullmatch(session):
+        raise ValueError("Expected an Antigravity conversation ID")
+    rows = agy_conversations(session)
+    if not rows:
+        raise ValueError(
+            "Could not find that Antigravity conversation in agy's saved conversations"
+        )
+    if not agy_top_level(rows[0]):
+        raise ValueError("Use the original Antigravity conversation, not a subagent's")
+    root = os.path.realpath(cwd)
+    if not any(
+        os.path.realpath(p) == root or os.path.realpath(p).startswith(root.rstrip("/") + "/")
+        for p in agy_workspaces(rows[0]["workspace_uris"])
+    ):
+        raise ValueError("Antigravity conversation workspace does not match the worktree")
+    return {
+        "session_id": session,
+        # The transcript, which turns are read from as they are for Claude and Codex.
+        "rollout": str(agy_transcript(session)),
+        # agy keeps the conversation's model itself; a repair passes none unless asked.
+        "model": None,
+    }
+
+
+# Where Linux lists every file lock held: read, it takes no lock itself.
+PROC_LOCKS = Path("/proc/locks")
+
+
+def agy_running(session):
+    """Whether an agy process has conversation ``session`` open now.
+
+    agy holds an exclusive flock on ``presence/<id>.lock`` for as long as it runs the
+    conversation; the file itself stays behind. On Linux that lock is looked up in
+    ``/proc/locks``, never taken, so agy can never find it busy because of babysit.
+    Elsewhere a non-blocking shared lock is tried and dropped at once.
+    """
+    if not isinstance(session, str) or not UUID.fullmatch(session):
+        return False
+    path = agy_app() / "presence" / f"{session}.lock"
+    try:
+        found = path.stat()
+    except OSError:
+        return False
+    if PROC_LOCKS.is_file():
+        wanted = f"{os.major(found.st_dev):02x}:{os.minor(found.st_dev):02x}:{found.st_ino}"
+        try:
+            listed = PROC_LOCKS.read_text()
+        except OSError:
+            return False
+        return any(
+            fields[1] == "FLOCK" and wanted in fields
+            for fields in (line.replace("->", "").split() for line in listed.splitlines())
+            if len(fields) > 5
+        )
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    else:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+def agy_latest_session(cwd):
+    """The conversation agy last opened in exactly ``cwd``, while it is running there.
+
+    agy exports no conversation ID to the commands it runs, and herdr learns none from
+    it, so a pane's conversation is agy's own per-directory record of its newest one,
+    and only while an agy process has that conversation open (``agy_running``).
+    """
+    try:
+        recorded = json.loads((agy_app() / "cache" / "last_conversations.json").read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(recorded, dict):
+        return None
+    found = recorded.get(os.path.realpath(cwd)) or recorded.get(cwd)
+    if not isinstance(found, str):
+        return None
+    found = found.lower()
+    return found if UUID.fullmatch(found) and agy_running(found) else None
 
 
 def records(lines):
@@ -1718,19 +2015,32 @@ def host_session_files(root):
     # Claude names a project folder after its cwd, every other character a dash.
     folder = re.sub(r"[^A-Za-z0-9]", "-", str(root))
     return host_stored_files(
-        lambda name: name == folder or name.startswith(folder + "-"), "*.jsonl", "rollout-*.jsonl"
+        lambda name: name == folder or name.startswith(folder + "-"),
+        "*.jsonl",
+        "rollout-*.jsonl",
+        "*",
     )
 
 
 def host_session_named(session):
     """This machine's transcripts of one session, whichever directory it was recorded in."""
-    # A rollout is named rollout-STARTED-SESSION.jsonl.
-    return host_stored_files(lambda name: True, f"{session}.jsonl", f"rollout-*-{session}.jsonl")
+    # A rollout is named rollout-STARTED-SESSION.jsonl; agy's folder is the conversation.
+    return host_stored_files(
+        lambda name: True, f"{session}.jsonl", f"rollout-*-{session}.jsonl", session
+    )
 
 
-def host_stored_files(folder, transcript, rollout):
+def host_agy_brain():
+    """agy's conversation store, as a session store: None when absent or not a real
+    directory of ``$HOME``."""
+    brain = agy_brain()
+    return host_session_root(brain) if brain.is_dir() else None
+
+
+def host_stored_files(folder, transcript, rollout, conversation=None):
     """Claude transcripts named ``transcript`` in the project folders ``folder`` accepts,
-    and Codex rollouts named ``rollout``.
+    Codex rollouts named ``rollout``, and the transcripts of agy conversations named
+    ``conversation`` (whose working directory only agy's index knows).
 
     Only files that really lie in a session store (``host_session_roots``) are listed:
     a symlinked folder inside one leads nowhere else.
@@ -1753,15 +2063,25 @@ def host_stored_files(folder, transcript, rollout):
                 if stored(path):
                     yield "claude", path
     codex = host_codex_sessions()
-    if host_session_root(codex) is None:
-        return
-    for path in codex.glob(f"*/*/*/{rollout}"):
-        if stored(path):
-            yield "codex", path
+    if host_session_root(codex) is not None:
+        for path in codex.glob(f"*/*/*/{rollout}"):
+            if stored(path):
+                yield "codex", path
+    if conversation is not None and host_agy_brain() is not None:
+        for path in agy_brain().glob(f"{conversation}/" + "/".join(AGY_TRANSCRIPT)):
+            if stored(path):
+                yield "agy", path
 
 
 def host_cwd(path, agent):
-    """The working directory a session recorded: Claude's first turn, Codex's metadata."""
+    """The working directory a session recorded: Claude's first turn, Codex's metadata,
+    agy's index."""
+    if agent == "agy":
+        try:
+            found = agy_details(path)
+        except (OSError, ValueError):
+            return None
+        return found["cwd"] if found else None
     try:
         with open_transcript(path) as stream:
             lines = transcript_lines(stream)
@@ -1816,7 +2136,8 @@ def host_session_roots():
     A store that is itself a symlink, or that lies outside ``$HOME``, is no store.
     """
     candidates = [home / "projects" for home in host_claude_homes()] + [host_codex_sessions()]
-    return [root for root in map(host_session_root, candidates) if root is not None]
+    stores = [root for root in map(host_session_root, candidates) if root is not None]
+    return stores + [store for store in [host_agy_brain()] if store is not None]
 
 
 def host_accounts():
@@ -1907,7 +2228,9 @@ def host_session_rows(files, wanted):
     listed = []
     for agent, file in files:
         try:
-            found = claude_details(file) if agent == "claude" else codex_details(file)
+            found = {"claude": claude_details, "codex": codex_details, "agy": agy_details}[agent](
+                file
+            )
             info = file.stat()
         except (OSError, ValueError):
             continue  # Unreadable, or a rollout still writing its first line.
@@ -1946,8 +2269,8 @@ def _host_activity(sessions):
         if not (isinstance(item, list) and len(item) == 3):
             raise ValueError("Expected an agent, a session ID and a working directory")
         agent, session, cwd = item
-        if agent not in {"claude", "codex"}:
-            raise ValueError("Expected claude or codex")
+        if agent not in AGENT_NAMES:
+            raise ValueError("Expected claude, codex or agy")
         if not isinstance(session, str) or not SESSION.match(session):
             raise ValueError("Expected a session ID")
         if cwd is not None:
@@ -1957,6 +2280,7 @@ def _host_activity(sessions):
         sessions,
         [store for store in projects if store is not None],
         host_session_root(host_codex_sessions()),
+        host_agy_brain(),
     )
 
 
@@ -1994,11 +2318,12 @@ def _host_turn(file, session, agent):
     """The current turn of one of this machine's transcripts, and its final response."""
     if not isinstance(session, str) or not SESSION.match(session):
         raise ValueError("Expected a session ID")
-    if agent not in {"claude", "codex"}:
-        raise ValueError("Expected claude or codex")
+    if agent not in AGENT_NAMES:
+        raise ValueError("Expected claude, codex or agy")
     with _host_transcript(file) as stream:
         lines = _ending_lines(stream)
-        turn, complete = (claude_turn if agent == "claude" else codex_turn)(lines, session)
+        reader = {"claude": claude_turn, "codex": codex_turn, "agy": agy_turn}[agent]
+        turn, complete = reader(lines, session)
     return {
         "turn": str(turn)[:MAX_TEXT],
         "complete": None if complete is None else str(complete)[:MAX_TURN],
@@ -2007,8 +2332,8 @@ def _host_turn(file, session, agent):
 
 def _host_first_turn(file, agent, marker):
     """The first turn of one of this machine's transcripts, and whether it took ``marker``."""
-    if agent not in {"claude", "codex"}:
-        raise ValueError("Expected claude or codex")
+    if agent not in AGENT_NAMES:
+        raise ValueError("Expected claude, codex or agy")
     if not isinstance(marker, str) or not MARKER.fullmatch(marker):
         raise ValueError("Expected a completion marker")
     with _host_transcript(file) as stream:
@@ -2022,6 +2347,15 @@ def _host_turn_state(file, session, agent):
         info = os.fstat(stream.fileno())
     found = _host_turn(file, session, agent)
     return {**found, "inode": info.st_ino, "size": info.st_size, "mtime_ns": info.st_mtime_ns}
+
+
+def _host_agy_sessions(cwds):
+    """The conversation each agy here holds open in each directory (``agy_latest_session``),
+    for the herdr answers about this machine's agents, as herdr names no agy's session."""
+    if not isinstance(cwds, list) or len(cwds) > MAX_ACTIVITY:
+        raise ValueError("Expected a list of directories")
+    _arg_paths(cwds)
+    return {cwd: agy_latest_session(cwd) for cwd in cwds}
 
 
 def _host_alive(pid, digest):
@@ -2190,6 +2524,46 @@ def _host_common_dir(checkout):
     return common
 
 
+MAX_AGY_SETTINGS = 1024 * 1024
+
+
+def agy_trust(directory):
+    """Add ``directory`` to agy's ``trustedWorkspaces``, so its folder trust question
+    cannot hold up a resume nobody is watching; ``BABYSIT_AGY_TRUST=0`` turns it off.
+
+    As for Claude's config, settings that are missing, unreadable, too large or a link
+    are left alone: a sandboxed agy can write its ``~/.gemini``, and a link it planted
+    would have another file of this user rewritten.
+    """
+    if os.environ.get("BABYSIT_AGY_TRUST") == "0":
+        return
+    path = Path(os.path.realpath(agy_app())) / "settings.json"
+    temporary = None
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as stream:
+            found = os.fstat(descriptor)
+            if not stat.S_ISREG(found.st_mode) or found.st_size > MAX_AGY_SETTINGS:
+                return
+            data = stream.read(MAX_AGY_SETTINGS + 1)
+            if len(data) > MAX_AGY_SETTINGS:
+                return
+            value = json.loads(data)
+        trusted = value.get("trustedWorkspaces", [])
+        if not isinstance(trusted, list) or directory in trusted:
+            return
+        value["trustedWorkspaces"] = [*trusted, directory]
+        descriptor, temporary = tempfile.mkstemp(prefix=".settings.", dir=path.parent)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(json.dumps(value, indent=2) + "\n")
+        os.replace(temporary, path)
+    except (OSError, ValueError, AttributeError, TypeError):
+        if temporary:
+            with contextlib.suppress(OSError):
+                os.unlink(temporary)
+
+
 def _host_trust(config, directory):
     """Accept Claude's folder trust dialog for ``directory``, as claude_accounts.trust does.
 
@@ -2267,10 +2641,10 @@ def _host_claude(agent, account, sandbox):
     None for the default login under Safehouse) and the config its trust goes in.
 
     babysit-bwrap (``sandbox``) always sets ``CLAUDE_CONFIG_DIR``, so there the default
-    login reads ``~/.claude/.claude.json``. Codex has none of these.
+    login reads ``~/.claude/.claude.json``. Codex and agy have none of these.
     """
-    if agent not in {"claude", "codex"}:
-        raise ValueError("Expected claude or codex")
+    if agent not in AGENT_NAMES:
+        raise ValueError("Expected claude, codex or agy")
     if account is not None and (not isinstance(account, str) or not ACCOUNT.fullmatch(account)):
         raise ValueError("Expected a Claude account name")
     if sandbox not in {"safehouse", "bwrap"}:
@@ -2715,7 +3089,19 @@ def _host_session_info(agent, session, cwd, rollout, account, expected_home=None
         return _codex_session_info(session, cwd, rollout, expected_home)
     if agent == "claude":
         return _claude_session_info(session, cwd, rollout, account, expected_home)
-    raise ValueError("Expected claude or codex")
+    if agent == "agy":
+        if account is not None:
+            raise ValueError("A Claude account can only be selected for Claude")
+        found = agy_session_info(session, cwd)
+        if rollout is not None and os.path.realpath(rollout) != os.path.realpath(found["rollout"]):
+            raise ValueError("Antigravity transcript does not match the conversation")
+        # agy has one configuration directory, ~/.gemini, which its sandbox binds.
+        if expected_home is not None and not Path(
+            os.path.realpath(found["rollout"])
+        ).is_relative_to(os.path.realpath(expected_home)):
+            raise _outside(found["rollout"], os.path.realpath(expected_home))
+        return found
+    raise ValueError("Expected claude, codex or agy")
 
 
 def _host_wt_prepare(clone, repo, root, prefix, agent, account, sandbox, also=(), review=False):
@@ -2753,6 +3139,8 @@ def _host_wt_prepare(clone, repo, root, prefix, agent, account, sandbox, also=()
         provider_home = (
             selected
             if agent == "claude"
+            else str(agy_app().parent)
+            if agent == "agy"
             else os.path.realpath(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"))
         )
         if not os.path.isdir(provider_home):
@@ -2774,14 +3162,28 @@ def _host_wt_prepare(clone, repo, root, prefix, agent, account, sandbox, also=()
             if claude_env is not None:
                 env["CLAUDE_CONFIG_DIR"] = claude_env
             args = [executable, "auth", "status"]
+        elif agent == "agy":
+            # agy has no status command; listing models needs its sign-in, and says so
+            # (exit 1, "Please sign in") without one. Its sign-in file is never read.
+            for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS"):
+                env.pop(name, None)
+            args = [executable, "models"]
         else:
             env["CODEX_HOME"] = provider_home
             env.pop("OPENAI_API_KEY", None)
             env.pop("CODEX_API_KEY", None)
             args = [executable, "login", "status"]
         try:
-            result = subprocess.run(args, env=env, capture_output=True, text=True, timeout=30)
+            result = subprocess.run(
+                args, env=env, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL
+            )
             authenticated = result.returncode == 0
+            if agent == "agy":
+                listed = [line for line in result.stdout.splitlines() if "\t" in line]
+                if result.returncode == 0 and not listed:
+                    raise ValueError("Unexpected model list")
+                if result.returncode != 0 and "sign in" not in (result.stdout + result.stderr):
+                    raise ValueError("Unexpected model list")
             if agent == "claude":
                 logged_in = json.loads(result.stdout)["loggedIn"]
                 if type(logged_in) is not bool:
@@ -2797,6 +3199,8 @@ def _host_wt_prepare(clone, repo, root, prefix, agent, account, sandbox, also=()
             label = (
                 f"Claude account {account or 'default'}"
                 if agent == "claude"
+                else "the Antigravity CLI (run agy there once to sign in)"
+                if agent == "agy"
                 else "Codex account in the worker's configured CODEX_HOME"
             )
             raise ValueError(
@@ -3000,6 +3404,7 @@ def _host_cron_checkout(
         "codex_home": os.path.realpath(
             os.environ.get("CODEX_HOME") or os.path.join(home, ".codex")
         ),
+        "agy_home": os.path.realpath(agy_app().parent),
         "launcher": launcher if os.access(launcher, os.X_OK) else None,
     }
 
@@ -3233,6 +3638,8 @@ def _host_resume(root, cwd, agent, account, babysit_root, sandbox):
     claude_home, claude_env, config = _host_claude(agent, account, sandbox)
     if config is not None:
         _host_trust(config, path)
+    if agent == "agy":
+        agy_trust(path)
     home = os.path.realpath(os.path.expanduser("~"))
     launcher = os.path.join(
         os.path.realpath(os.path.expanduser(babysit_root)), "scripts", "babysit-bwrap"
@@ -3247,6 +3654,7 @@ def _host_resume(root, cwd, agent, account, babysit_root, sandbox):
         "codex_home": os.path.realpath(
             os.environ.get("CODEX_HOME") or os.path.join(home, ".codex")
         ),
+        "agy_home": os.path.realpath(agy_app().parent),
         "launcher": launcher if os.access(launcher, os.X_OK) else None,
     }
 
@@ -5473,6 +5881,7 @@ OPS: dict[str, Callable[..., Any]] = {
     "fingerprint": _host_fingerprint,
     "turn_state": _host_turn_state,
     "alive": _host_alive,
+    "agy_sessions": _host_agy_sessions,
     "cron_checkout": _host_cron_checkout,
     "version": _host_version,
     "placement_state": _host_placement_state,
@@ -5811,7 +6220,7 @@ def validate_sessions(value):
             "session",
         )
         _expect(isinstance(item["id"], str) and SESSION.match(item["id"]), "session id")
-        _expect(item["agent"] in {"claude", "codex"}, "session agent")
+        _expect(item["agent"] in AGENT_NAMES, "session agent")
         _expect(_absolute(item["cwd"]) and isinstance(item["cwd_exists"], bool), "session cwd")
         _expect(
             item["title"] is None or (_text(item["title"]) and len(item["title"]) <= 160), "title"
@@ -5894,12 +6303,13 @@ def validate_cron_checkout(value):
         "claude_home",
         "claude_env",
         "codex_home",
+        "agy_home",
         "launcher",
     }
     _expect(isinstance(value, dict) and set(value) == fields, "fields")
     # These end up in a line typed into the worker's shell: a control character there
     # is a keystroke.
-    for key in ("path", "clone", "common", "home", "codex_home"):
+    for key in ("path", "clone", "common", "home", "codex_home", "agy_home"):
         _expect(_absolute(value[key]) and not CONTROL.search(value[key]), key)
     for key in ("claude_home", "claude_env", "launcher"):
         _expect(
@@ -6169,10 +6579,11 @@ def validate_resume(value):
         "claude_home",
         "claude_env",
         "codex_home",
+        "agy_home",
         "launcher",
     }
     _expect(isinstance(value, dict) and set(value) == fields, "fields")
-    for key in ("path", "common", "cwd", "codex_home"):
+    for key in ("path", "common", "cwd", "codex_home", "agy_home"):
         _expect(_absolute(value[key]) and not CONTROL.search(value[key]), key)
     for key in ("claude_home", "claude_env", "launcher"):
         _expect(
@@ -6209,6 +6620,7 @@ def validate_worktree(value):
 
 
 CODEX_SESSION = {"session_id", "rollout", "sandbox", "model"}
+AGY_SESSION = {"session_id", "rollout", "model"}
 CLAUDE_SESSION = {
     "session_id",
     "rollout",
@@ -6223,7 +6635,10 @@ CLAUDE_SESSION = {
 
 def validate_session_info(value):
     """A worker's session as a watch records it; its model and paths reach repair argv."""
-    _expect(isinstance(value, dict) and set(value) in (CODEX_SESSION, CLAUDE_SESSION), "fields")
+    _expect(
+        isinstance(value, dict) and set(value) in (CODEX_SESSION, CLAUDE_SESSION, AGY_SESSION),
+        "fields",
+    )
     _expect(isinstance(value["session_id"], str) and UUID.fullmatch(value["session_id"]), "id")
     _expect(_shown_path(value["rollout"]) and value["rollout"].endswith(".jsonl"), "rollout")
     model = value["model"]
@@ -6235,6 +6650,8 @@ def validate_session_info(value):
         _expect(
             value["sandbox"] in {"read-only", "workspace-write", "danger-full-access"}, "sandbox"
         )
+        return value
+    if set(value) == AGY_SESSION:
         return value
     _expect(model is not None, "model")
     _expect(value["claude_permission_mode"] in {"plan", "dontAsk"}, "permission mode")
@@ -6432,6 +6849,15 @@ def validate_activity(value):
     return value
 
 
+def validate_agy_sessions(value):
+    """Check a worker's answer of the conversation its agy holds open in each directory."""
+    _expect(isinstance(value, dict) and len(value) <= MAX_ACTIVITY, "agy sessions")
+    for cwd, session in value.items():
+        _expect(_absolute(cwd), "directory")
+        _expect(session is None or (isinstance(session, str) and UUID.fullmatch(session)), "id")
+    return value
+
+
 def validate_staged(value):
     """A file a worker staged for the controller to fetch."""
     _expect(isinstance(value, dict) and set(value) == {"name", "size", "sha256"}, "fields")
@@ -6507,6 +6933,7 @@ VALIDATORS = {
     "fingerprint": validate_fingerprint,
     "turn_state": validate_turn_state,
     "alive": validate_alive,
+    "agy_sessions": validate_agy_sessions,
     "cron_checkout": validate_cron_checkout,
     "version": validate_version,
     "placement_state": validate_placement_state,

@@ -82,6 +82,7 @@ from pathlib import Path
 # Its own deployed directory, which no sandbox can write; -I leaves it off sys.path.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
+import remote_probe  # noqa: E402
 import worker_api  # noqa: E402
 import worker_credentials  # noqa: E402
 import wt  # noqa: E402
@@ -125,6 +126,9 @@ def transcript(agent, config_dir, session):
     root = Path(os.path.realpath(config_dir))
     if agent == "claude":
         found = list((root / "projects").glob(f"*/{session}.jsonl"))
+    elif agent == "agy":
+        brain = root / "antigravity-cli" / "brain"
+        found = [p for p in [brain.joinpath(session, *remote_probe.AGY_TRANSCRIPT)] if p.is_file()]
     else:
         found = _rollouts(root / "sessions", session)
     found = [Path(os.path.realpath(path)) for path in found]
@@ -132,10 +136,24 @@ def transcript(agent, config_dir, session):
     if len(found) != 1 or not (
         found[0].parent.parent == root / "projects"
         if agent == "claude"
+        else found[0].is_relative_to(root / "antigravity-cli" / "brain")
+        if agent == "agy"
         else found[0].is_relative_to(root / "sessions")
     ):
         raise ValueError(f"Session {session} is not one of this sandbox's own")
     return str(found[0])
+
+
+def own_agy(cwd, asked, agent):
+    """The session to check for a request: ``asked``, but for agy the conversation agy
+    itself holds open in ``cwd`` (``agy_latest_session``), which ``asked`` must be when
+    given. agy names its conversation to none of the commands it runs."""
+    if agent != "agy":
+        return asked
+    found = remote_probe.agy_latest_session(cwd)
+    if found is None or asked not in {None, found}:
+        raise ValueError("Ask from the Antigravity conversation running in this worktree")
+    return found
 
 
 def check(request, agent, config_dir, worktrees, launch=None):
@@ -157,10 +175,11 @@ def check(request, agent, config_dir, worktrees, launch=None):
             raise ValueError("Expected exactly the launch fields")
         if not launch or not launch.get("cwd"):
             raise ValueError("This sandbox's launch cannot start tasks")
+        if not isinstance(sessions, dict):
+            raise ValueError("Invalid sessions")
+        asked = own_agy(launch["cwd"], sessions.get(agent), agent)
         try:
-            if not isinstance(sessions, dict):
-                raise ValueError("Invalid sessions")
-            session = str(uuid.UUID(sessions.get(agent)))
+            session = str(uuid.UUID(asked))
         except (TypeError, ValueError, AttributeError) as exc:
             raise ValueError(f"Start tasks from this sandbox's own {agent} conversation") from exc
         return action, {
@@ -188,6 +207,7 @@ def check(request, agent, config_dir, worktrees, launch=None):
     cwd = request["cwd"]
     if not isinstance(cwd, str) or os.path.realpath(cwd) not in worktrees:
         raise ValueError("Ask from the worktree this sandbox was given")
+    asked = own_agy(os.path.realpath(cwd), asked, agent)
     try:
         session = str(uuid.UUID(asked))
     except (TypeError, ValueError, AttributeError) as exc:
@@ -196,8 +216,8 @@ def check(request, agent, config_dir, worktrees, launch=None):
     checked = {**request, "cwd": os.path.realpath(cwd)}
     if action == "handoff":
         # Only this launch's own conversation, with the transcript found for it here.
-        other = "codex" if agent == "claude" else "claude"
-        return action, {**checked, "sessions": {agent: session, other: None}, "rollout": found}
+        named = {name: session if name == agent else None for name in sessions}
+        return action, {**checked, "sessions": {**named, agent: session}, "rollout": found}
     rollout = request["rollout"]
     if rollout is not None and (not isinstance(rollout, str) or os.path.realpath(rollout) != found):
         raise ValueError(f"Session {session} is not one of this sandbox's own")
@@ -424,6 +444,57 @@ def running_codex_session(parent, config_dir, proc=Path("/proc")):
     return None
 
 
+def running_agy_session(parent, config_dir, proc=Path("/proc")):
+    """The agy conversation the sandbox under ``parent`` runs, as (ID, transcript), or
+    None.
+
+    agy holds an exclusive flock on ``antigravity-cli/presence/<id>.lock`` in its
+    configuration for as long as it runs that conversation. ``/proc/locks`` names the
+    process holding each lock, which is looked for among the sandbox's agy processes;
+    no lock is ever taken. Two conversations at once are not reported.
+    """
+    pids, level = set(), _children(proc, parent)
+    for _ in range(SESSION_DEPTH + 2):
+        below = []
+        for pid in level:
+            if _name(proc, pid) == "agy":
+                pids.add(pid)
+            below += _children(proc, pid)
+        level = below
+    if not pids:
+        return None
+    held = set()
+    with contextlib.suppress(OSError):
+        for line in (proc / "locks").read_text().splitlines():
+            fields = line.replace("->", "").split()
+            if len(fields) > 5 and fields[1] == "FLOCK" and fields[4].isdigit():
+                if int(fields[4]) in pids:
+                    held.add(fields[5])
+    app = Path(os.path.realpath(config_dir)) / "antigravity-cli"
+    found = set()
+    with contextlib.suppress(OSError), os.scandir(app / "presence") as entries:
+        for entry in entries:
+            session = entry.name.removesuffix(".lock")
+            if not entry.name.endswith(".lock") or not remote_probe.UUID.fullmatch(session):
+                continue
+            info = entry.stat(follow_symlinks=False)
+            if f"{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino}" in held:
+                found.add(session)
+    if len(found) != 1:
+        return None
+    session = found.pop()
+    return session, str(app.joinpath("brain", session, *remote_probe.AGY_TRANSCRIPT))
+
+
+def running_session(agent, parent, config_dir, store, proc=Path("/proc")):
+    """The session the sandbox's agent runs, as (ID, transcript), or None."""
+    if agent == "claude":
+        return running_claude_session(parent, config_dir, store, proc)
+    if agent == "agy":
+        return running_agy_session(parent, config_dir, proc)
+    return running_codex_session(parent, config_dir, proc)
+
+
 def tell_herdr(agent, pane, session, path):
     """Report the session to herdr as its hook for ``agent`` does; whether herdr took it."""
     # herdr takes a session report only from the source that holds the pane, and its
@@ -526,11 +597,7 @@ def report_sessions(agent, parent, config_dir, store, proc=Path("/proc"), runnin
     try:
         while running() and not _stopping.is_set():
             try:
-                found = (
-                    running_claude_session(parent, config_dir, store, proc)
-                    if agent == "claude"
-                    else running_codex_session(parent, config_dir, proc)
-                )
+                found = running_session(agent, parent, config_dir, store, proc)
                 if found and found != told:
                     if tell(agent, *found):
                         told, refusals = found, 0
@@ -559,7 +626,7 @@ def main(argv):
         else:
             raise SystemExit(f"worker_broker: unknown option {name}")
     listen, agent, config_dir, *worktrees = argv
-    if agent not in {"claude", "codex"}:
+    if agent not in remote_probe.AGENT_NAMES:
         raise SystemExit(f"worker_broker: unknown agent {agent}")
     granted = {os.path.realpath(path) for path in worktrees}
     # Beside LISTEN, babysit-bwrap's per-launch directory over CONFIG_DIR/sessions.
@@ -580,11 +647,7 @@ def main(argv):
 
     def current_session():
         try:
-            found = (
-                running_claude_session(parent, config_dir, store)
-                if agent == "claude"
-                else running_codex_session(parent, config_dir)
-            )
+            found = running_session(agent, parent, config_dir, store)
         except (OSError, ValueError, KeyError):
             return None
         return found[0] if found and running() else None

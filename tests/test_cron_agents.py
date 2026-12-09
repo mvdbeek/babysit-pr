@@ -61,7 +61,7 @@ def settle(jobs, job_id, statuses=("starting",)):
         ({"clone": "/elsewhere"}, "local clone of base/repo"),
         ({"branch": "-bad"}, "Name the job's branch"),
         ({"base": "main@{1}"}, "base branch"),
-        ({"agent": "gpt"}, "Codex or Claude"),
+        ({"agent": "gpt"}, "Codex, Claude or Antigravity"),
         ({"effort": "extreme"}, "effort"),
         ({"prompt": " "}, "prompt of 1"),
         ({"docker": "yes"}, "docker"),

@@ -751,6 +751,73 @@ def test_wrapper_binds_one_agent_configuration_only(checkout):
     assert "configuration directory" in message and "does not exist" in message
 
 
+AGY_CODE = (
+    "GEMINI.md skills config/config.json config/mcp_config.json antigravity-cli/settings.json "
+    "antigravity-cli/builtin antigravity-cli/plugins"
+).split()
+
+
+def test_wrapper_binds_agy_home_and_only_its_code_read_only(checkout, tmp_path):
+    worktree, _, home = checkout
+    gemini = home / ".gemini"
+    (gemini / "antigravity-cli" / "conversations").mkdir(parents=True)
+    (gemini / "antigravity-cli" / "antigravity-oauth-token").write_text("secret")
+    env = environment(home)
+    argv = printed(worktree, env, f"--agy-home={gemini}", "agy")
+    # agy's whole directory is its configuration, with its sign-in and conversations.
+    assert (str(gemini),) * 2 in pairs(argv, "--bind")
+    read_only = [target for source, target in pairs(argv, "--ro-bind") if source == target]
+    assert sorted(path for path in read_only if path.startswith(str(gemini))) == sorted(
+        str(gemini / name) for name in AGY_CODE
+    )
+    # agy reads no variable for it; Claude's and Codex's CLIs are diagnostics.
+    assert not any(name.startswith("AGY") for name, _ in pairs(argv, "--setenv"))
+    diagnostics = [t for _, t in pairs(argv, "--ro-bind") if t.startswith("/tmp/babysit-bin/")]
+    assert sorted(diagnostics) == ["/tmp/babysit-bin/claude", "/tmp/babysit-bin/codex"]
+    # agy finds it through $HOME alone; any other directory is refused.
+    other = tmp_path / "gemini"
+    other.mkdir()
+    assert "must be" in refused(worktree, env, f"--agy-home={other}", "agy")
+    # And ~/.gemini is never a grant of its own.
+    message = refused(worktree, env, f"--add-dirs={gemini / 'antigravity-cli'}", "agy")
+    assert "protected" in message
+
+
+@fd_bash
+@util_linux
+def test_wrapper_creates_agy_placeholders_one_level_down(checkout, tmp_path):
+    worktree, _, home = checkout
+    gemini = home / ".gemini"
+    gemini.mkdir()
+    fake = tmp_path / "launching-bwrap"
+    fake.mkdir()
+    (fake / "bwrap").write_text("#!/bin/sh\nexit 0\n")
+    (fake / "bwrap").chmod(0o755)
+    env = {**environment(home), "PATH": f"{fake}:{os.environ['PATH']}"}
+    result = subprocess.run(
+        ["bash", WRAPPER, f"--agy-home={gemini}", "agy"], cwd=worktree, env=env, capture_output=True
+    )
+    assert result.returncode == 0, result.stderr.decode()
+    assert json.loads((gemini / "antigravity-cli" / "settings.json").read_text()) == {}
+    assert (gemini / "config" / "mcp_config.json").is_file()
+    assert (gemini / "antigravity-cli" / "plugins").is_dir()
+
+
+def test_agy_confinement_and_headless_launcher(checkout, monkeypatch):
+    worktree, common, home = checkout
+    monkeypatch.setenv("HOME", str(home))
+    assert sandbox.confinement("agy", str(worktree)) == [
+        f"--agy-home={home / '.gemini'}",
+        f"--add-dirs={worktree}:{common}",
+    ]
+    launcher = sandbox.agy_launcher("bwrap")
+    assert launcher[-3:] == ["--", "agy", "--dangerously-skip-permissions"]
+    # Safehouse knows nothing of agy, so its directory is granted explicitly.
+    assert f"--add-dirs={home / '.gemini'}" in sandbox.agy_launcher("safehouse")
+    with pytest.raises(ValueError, match="sandbox"):
+        sandbox.agy_launcher("none")
+
+
 def test_wrapper_shares_one_cache_between_agent_configurations(checkout):
     worktree, _, home = checkout
     caches = set()
@@ -1699,7 +1766,7 @@ def test_cross_agent_diagnostic_with_sanitized_home(cross_agent, checkout, tmp_p
     for command in ("claude auth status --text", "claude -p 'Review the patch'"):
         result = subprocess.run(["sh", "-c", command], env=clean, capture_output=True, text=True)
         assert result.returncode == 2
-        assert "Codex sandbox" in result.stderr and "Claude account" in result.stderr
+        assert "this sandbox has no" in result.stderr and "Claude account" in result.stderr
         assert "wt --review --claude" in result.stderr and "Scheduled" in result.stderr
         assert "Direct executable paths may run" in result.stderr
         assert "no reviewer starts before approval" in result.stderr
@@ -1757,7 +1824,7 @@ def test_cross_agent_review_explains_isolation_instead_of_requesting_login(cross
     run, _, _, codex, _, _ = cross_agent
     result = run(f"--codex-home={codex}", "sh", "-c", command)
     assert result.returncode == 2
-    assert "Codex sandbox" in result.stderr and "Claude account" in result.stderr
+    assert "this sandbox has no" in result.stderr and "Claude account" in result.stderr
     assert "wt --review --claude" in result.stderr and "Scheduled" in result.stderr
     assert "Direct executable paths may run" in result.stderr
     assert "no reviewer starts before approval" in result.stderr

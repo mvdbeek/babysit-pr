@@ -34,6 +34,7 @@ import traceback
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
+import agy_cli
 import claude_accounts
 import github_cli
 import machines
@@ -58,13 +59,35 @@ CODEX_CONTEXT = remote_probe.CODEX_CONTEXT
 CODEX_VERDICT = re.compile(r"^Script (completed|failed|error)")
 CODEX_EXIT = re.compile(r'"exit_code"\s*:\s*[1-9]|exited with code [1-9]')
 # The argument a tool call is about, searched in this order.
-TOOL_SUBJECT = ("command", "cmd", "file_path", "path", "pattern", "query", "url", "skill", "prompt")
+TOOL_SUBJECT = (
+    "command",
+    "cmd",
+    "file_path",
+    "path",
+    "pattern",
+    "query",
+    "url",
+    "skill",
+    "prompt",
+    # agy's tools name theirs in CamelCase.
+    "CommandLine",
+    "AbsolutePath",
+    "TargetFile",
+    "SearchPath",
+    "Query",
+    "Url",
+)
+# The times an agy tool's output starts with.
+AGY_STAMPS = re.compile(r"\ACreated At: [^\n]*\n(Completed At: [^\n]*\n)?(Duration: [^\n]*\n)?")
+# How agy's ask_question returns the answers, one line per question: "A2: summer, autumn".
+AGY_ANSWER = re.compile(r"^A([1-9][0-9]?): (.*)$", re.M)
 # Codex's exec tool runs a script; the shell command it wraps is its first `cmd:` string.
 CODEX_CMD = re.compile(r'\bcmd:\s*("(?:[^"\\\n]|\\.)*")')
 SHELLS = {"bash", "sh", "zsh"}
 MAX_BRIEF = 200
-# Tools that ask the user to choose: Claude's dialog, and Codex's request for input.
-QUESTION_TOOLS = re.compile(r"^(AskUserQuestion|request_user_input(_async)?)$")
+# Tools that ask the user to choose: Claude's dialog, Codex's request for input, and
+# agy's questions.
+QUESTION_TOOLS = re.compile(r"^(AskUserQuestion|request_user_input(_async)?|ask_question)$")
 MAX_QUESTIONS = 8
 MAX_OPTIONS = 12
 CHUNK = 4 * 1024 * 1024
@@ -142,6 +165,12 @@ SYSTEM_REMINDER = remote_probe.SYSTEM_REMINDER
 claude_text = remote_probe.claude_text
 claude_details = remote_probe.claude_details
 codex_details = remote_probe.codex_details
+# agy's details come from its transcript and its index (a worker's probe reads its own).
+DETAILS = {
+    "claude": lambda path: claude_details(path),
+    "codex": lambda path: codex_details(path),
+    "agy": lambda path: agy_cli.details(path),
+}
 
 
 class Closed(ValueError):
@@ -501,7 +530,7 @@ def tool_view(value):
 
 def question_list(value):
     """A question tool's questions as [{question, header, multi, options: [{label,
-    description}]}], from Claude's or Codex's input shape; None if it holds none."""
+    description}]}], from Claude's, Codex's or agy's input shape; None if it holds none."""
     if isinstance(value, str):
         try:
             value = json.loads(value)
@@ -538,7 +567,7 @@ def question_list(value):
             {
                 "question": clip(text, 2000),
                 "header": header[:40] if isinstance(header, str) else None,
-                "multi": item.get("multiSelect") is True,
+                "multi": item.get("multiSelect") is True or item.get("is_multi_select") is True,
                 "options": options[:MAX_OPTIONS],
             }
         )
@@ -576,7 +605,7 @@ def details(path, agent):
         found = saved[0]
     else:
         try:
-            found = claude_details(path) if agent == "claude" else codex_details(path)
+            found = DETAILS[agent](path)
         except BlockingIOError:
             return None  # Not cached: the first line is still being written.
         except (OSError, ValueError):
@@ -596,8 +625,8 @@ def codex_store():
 
 def session_files(root=None):
     """Candidate transcript files: Claude folders for the checkout and its subdirectories
-    (every folder without a ``root``), and every Codex rollout (each is matched on its
-    recorded cwd)."""
+    (every folder without a ``root``), and every Codex rollout and agy transcript (each
+    is matched on its recorded cwd)."""
     # Claude names a project folder after its cwd, every other character a dash.
     folder = None if root is None else re.sub(r"[^A-Za-z0-9]", "-", str(root))
     for home in claude_accounts.homes():
@@ -614,11 +643,14 @@ def session_files(root=None):
                 yield "claude", path
     for path in codex_store().glob("*/*/*/rollout-*.jsonl"):
         yield "codex", path
+    for path in agy_cli.transcripts():
+        yield "agy", path
 
 
 def session_store(agent, file):
     """The session store of this machine that ``file`` is in, as ``session_files`` names
-    its files: a Claude home's ``projects``, or Codex's ``sessions``. None for any other."""
+    its files: a Claude home's ``projects``, or Codex's ``sessions``. None for any other,
+    agy's among them: its transcript alone would not resume a conversation."""
     file = Path(file)
     if ".." in file.parts or file.suffix != ".jsonl":
         return None
@@ -698,6 +730,8 @@ def session_anywhere(session):
     ]
     # A rollout is named rollout-STARTED-SESSION.jsonl.
     files += [("codex", file) for file in codex_store().glob(f"*/*/*/rollout-*-{session}.jsonl")]
+    if agy_cli.transcript_session(agy_cli.brain() / session / "/".join(agy_cli.TRANSCRIPT)):
+        files.append(("agy", agy_cli.transcript(session)))
     rows = []
     for agent, file in files:
         found = details(file, agent)
@@ -933,6 +967,9 @@ class Transcript:
         # Codex versions that record typed prompts as events also echo them as items;
         # each is an ordered set of the newest MAX_PROMPTS.
         self.prompts: dict[str, dict[str, None]] = {"event": {}, "item": {}}
+        # agy records a step's tool calls, then each one's output as a step of its own,
+        # in order: the calls still awaiting theirs.
+        self.calls: list[str] = []
         # Started again from the file's start: what the store kept for it goes.
         self.restarted = True
 
@@ -949,6 +986,7 @@ class Transcript:
             source: dict.fromkeys(state.get("prompts", {}).get(source, []))
             for source in ("event", "item")
         }
+        self.calls = [str(key) for key in state.get("calls", [])]
         self.restarted = False
 
     def take(self):
@@ -974,6 +1012,7 @@ class Transcript:
         state = {
             "tools": {key: index for key, (index, _) in self.tools.items()},
             "prompts": {source: list(seen) for source, seen in self.prompts.items()},
+            "calls": self.calls,
         }
         return (self.inode, self.offset, self.skipping, self.saved, self.first, json.dumps(state))
 
@@ -1105,6 +1144,8 @@ class Transcript:
     def feed(self, item):
         if self.agent == "claude":
             self.claude(item)
+        elif self.agent == "agy":
+            self.agy(item)
         else:
             self.codex(item)
 
@@ -1272,6 +1313,72 @@ class Transcript:
                 tool["output"] = clip(shown, MAX_TOOL)
                 tool["error"] = (
                     verdict.group(1) != "completed" if verdict else bool(CODEX_EXIT.search(shown))
+                )
+
+    def agy(self, item):
+        """One step of an agy transcript: a prompt, the model's reply and the tools it
+        calls, a tool's output, or an error. The thinking and the context agy injects as
+        system steps are left out, as Claude's and Codex's are."""
+        kind = item.get("type")
+        when = item.get("created_at")
+        if kind == "USER_INPUT":
+            text = remote_probe.agy_prompt(item.get("content"))
+            if text:
+                self.entries.append(
+                    {
+                        "role": "user",
+                        "kind": "prompt" if remote_probe.agy_prompted(item) else "notice",
+                        "text": clip(text, MAX_TEXT),
+                        "time": when,
+                    }
+                )
+        elif kind == "PLANNER_RESPONSE":
+            text = item.get("content")
+            if isinstance(text, str) and text.strip():
+                self.entries.append(
+                    {"role": "assistant", "text": clip(text, MAX_TEXT), "time": when}
+                )
+            calls = item.get("tool_calls")
+            for number, call in enumerate(calls if isinstance(calls, list) else []):
+                if not isinstance(call, dict):
+                    continue
+                args = call.get("args")
+                if isinstance(args, dict) and isinstance(args.get("toolSummary"), str):
+                    args = {"description": args["toolSummary"]} | {
+                        k: v for k, v in args.items() if k != "toolSummary"
+                    }
+                key = f"{item.get('step_index')}.{number}"
+                self.tool(key, call.get("name"), args, when)
+                self.calls.append(key)
+            del self.calls[:-OPEN_TOOLS]
+        elif kind == "GENERIC" and self.calls:
+            tool = self.answered(self.calls.pop(0))
+            output = item.get("content")
+            if tool is not None and isinstance(output, str):
+                # Each output starts with when the call was made and finished.
+                output = AGY_STAMPS.sub("", output, count=1)
+                tool["output"] = clip(output, MAX_TOOL)
+                tool["error"] = bool(CODEX_EXIT.search(output[:200]))
+                if tool.get("questions"):
+                    # Answers by question, as Claude records a dialog's; several
+                    # choices are joined with ", " as Claude joins them too.
+                    asked = tool["questions"]
+                    tool["answers"] = {
+                        asked[int(number) - 1]["question"]: clip(text.strip(), 2000)
+                        for number, text in AGY_ANSWER.findall(output)
+                        if int(number) <= len(asked)
+                    }
+        elif kind == "ERROR_MESSAGE":
+            reason = str(item.get("error") or "").strip()
+            if reason:
+                self.entries.append(
+                    {
+                        "role": "user",
+                        "kind": "error",
+                        "text": clip(reason, MAX_TEXT),
+                        "code": None,
+                        "time": when,
+                    }
                 )
 
     def prompt(self, source, text, when):
@@ -1964,6 +2071,8 @@ def keep_files(listed, stop=None):
     for session in listed:
         if stop is not None and stop.is_set():
             break
+        if session_store(session["agent"], session["_file"]) is None:
+            continue  # Nothing could resume it from its file: an agy transcript.
         found = known.get(str(session["_file"]))
         # One without a row had no transcript read; one as long as its file is kept,
         # unless the copy is of no file (``restored``) and only happens to be as long.

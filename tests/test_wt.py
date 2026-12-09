@@ -176,6 +176,43 @@ def test_agent_args_are_repeatable_words_after_the_agent(tmp_path):
     assert wt.agent_command("claude", "", "", "", stage, ["--x"]) == "claude --x"
 
 
+def test_agy_launch_line_takes_its_prompt_as_an_option(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("BABYSIT_AGY_TRUST")
+    assert wt.parse_args("wt", ["--agy", "base", "branch"]).agent == "agy"
+    assert wt.parse_args("wti", ["--agy", "12"]).agent == "agy"
+
+    def stage(prompt):
+        return "/tmp/prompt"
+
+    # agy's first interactive prompt is `-i`'s value, after its own options.
+    line = wt.agent_command(
+        "agy", "go", "gemini-4-neon-high", "high", stage, ["--add-dir", "/o"], backend="none"
+    )
+    assert line == (
+        "command agy --dangerously-skip-permissions --model gemini-4-neon-high --effort high"
+        ' --add-dir /o -i "$(cat /tmp/prompt)"'
+    )
+    # The checkout is trusted in agy's own settings, so no question stalls the launch.
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    wt.agent_command("agy", "", "", "", stage, backend="none", directory=str(checkout))
+    settings = json.loads((tmp_path / ".gemini/antigravity-cli/settings.json").read_text())
+    assert settings == {"trustedWorkspaces": [str(checkout.resolve())]}
+
+
+def test_agy_options_are_checked_and_go_to_workers():
+    wt.validate_agent_options("agy", "gemini-4-neon-low", "none")
+    with pytest.raises(wt.WtError, match="Antigravity effort"):
+        wt.validate_agent_options("agy", "", "ultra")
+    with pytest.raises(wt.WtError, match="Claude only"):
+        wt.validate_agent_options("agy", "", "", "auto")
+    options = wt.parse_args("wt", ["--agy", "-p", "brief", "main", "topic"])
+    assert wt.launch_request("wt", options, "o/r", "box")["agent"] == "agy"
+    options = wt.parse_args("wt", ["--agy", "-p", "brief", "--dir", "~/src/x"])
+    assert wt.directory_request("wt", options, "box")["agent"] == "agy"
+
+
 @pytest.mark.parametrize("command", ["wt", "wti", "wtpr"])
 def test_parse_args_errors_and_help(command, tmp_path):
     with pytest.raises(wt.UsageError, match=f"{command}: unknown option: --bogus"):
@@ -2818,7 +2855,7 @@ def test_safehouse_hands_a_new_task_to_the_dashboard_with_what_it_says_of_its_la
     t.env.pop("CLAUDE_CODE_SESSION_ID")
     t.env["CODEX_THREAD_ID"] = "not-a-session"
     # Not from a conversation it can name: nothing is asked.
-    with pytest.raises(wt.WtError, match="from a Claude or Codex conversation"):
+    with pytest.raises(wt.WtError, match="from a Claude, Codex or agy conversation"):
         t.run("wt", ["-r", "a/b", "-p", "go", "main", "x"])
     assert dashboard.requests == []
     t.env["CODEX_THREAD_ID"] = SID.upper()

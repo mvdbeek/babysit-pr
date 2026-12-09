@@ -131,18 +131,25 @@ def resume_options(argv, kind, session):
         "--agent",
     }
     # Claude -p means print, not Codex's profile: an interactive restart must not add it.
-    if kind == "claude":
+    if kind in {"claude", "agy"}:
         valued.difference_update({"-p", "-c"})
+    # agy's initial prompt is an option's value, never replayed.
+    prompts = {"-i", "--prompt-interactive"} if kind == "agy" else set()
     words = iter(argv[1:])
     kept = []
     for word in words:
         if word == "--":
             break  # The old prompt is never replayed.
-        if word in {"resume", "--resume", "-r"}:
-            previous = next(words, None)
+        name, joined, value = word.partition("=")
+        if name in prompts:
+            if not joined:
+                next(words, None)
+            continue
+        if word in {"resume", "--resume", "-r"} or (kind == "agy" and name == "--conversation"):
+            previous = value if joined else next(words, None)
             if previous != session:
                 raise ValueError("The process resume ID differs from the current session")
-        elif word in {"--continue", "--last"} or (kind == "claude" and word == "-c"):
+        elif word in {"--continue", "--last"} or (kind in {"claude", "agy"} and word == "-c"):
             continue  # Replaced with the exact current session UUID.
         elif kind == "codex" and word == "--no-daemon":
             continue  # Every Codex resume adds it again.
@@ -225,7 +232,7 @@ def launcher(procs, proc, enabled=True, read_only=()):
 def inspect(target):
     info, procs, state = handoff.inspect(target["pane"])
     kind = info.get("agent")
-    if kind not in {"claude", "codex"}:
+    if kind not in {"claude", "codex", "agy"}:
         raise ValueError("That agent is no longer running; refresh")
     proc = process(procs, kind)
     return info, procs, state, proc
@@ -281,7 +288,7 @@ def quit_agent(record):
     if key in _exiting:
         raise ValueError("An exit was already attempted for this process; check the pane in Collie")
     _exiting.add(key)
-    if record["agent"] == "claude" and not handoff.styled_screens():
+    if record["agent"] in {"claude", "agy"} and not handoff.styled_screens():
         try:  # herdr-core: one submitted /exit, which hc refuses a changed agent.
             handoff.submit_exit(pane)
         except handoff.NotSent as exc:
@@ -289,7 +296,7 @@ def quit_agent(record):
             raise ValueError(str(exc)) from exc
         except RuntimeError as exc:
             raise ValueError(str(exc)) from exc
-    elif record["agent"] == "claude":
+    elif record["agent"] in {"claude", "agy"}:
         # send-text joins all arguments after the pane ID, including a literal --.
         handoff.herdr("pane", "send-text", pane, "/exit")
         handoff.herdr("agent", "send-keys", pane, "enter")

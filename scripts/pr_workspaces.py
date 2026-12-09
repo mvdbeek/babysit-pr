@@ -27,6 +27,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import quote
 
+import agy_cli
 import attachments
 import claude_accounts
 import dashboard_settings
@@ -182,7 +183,8 @@ def herdr(*args, machine: machines.Machine | None = None, timeout=30):
     value = json.loads(output)
     if value.get("error"):
         raise ValueError(str(value["error"]))
-    return value["result"]
+    # herdr names no agy's session; babysit fills it in from agy's own state there.
+    return agy_cli.with_sessions(value["result"], machine)
 
 
 @functools.cache
@@ -1722,8 +1724,8 @@ class Workspaces:
             info = self.describe(pr, inventory)
             if info["matches"] and action != "handle":
                 raise ValueError("A verified checkout already exists; open or reopen it")
-            if request.get("agent", "codex") not in {"codex", "claude"}:
-                raise ValueError("Select Codex or Claude")
+            if request.get("agent", "codex") not in workspace_agents.AGENTS:
+                raise ValueError(workspace_agents.UNKNOWN_AGENT)
             workspace_agents.validate(
                 request.get("agent", "codex"),
                 request.get("model", ""),
@@ -2145,8 +2147,8 @@ class Workspaces:
     def chosen_agent(self, request):
         """The agent a new task asks for, once its model, effort and mode are checked."""
         agent = request.get("agent", "codex")
-        if agent not in {"codex", "claude"}:
-            raise ValueError("Select Codex or Claude")
+        if agent not in workspace_agents.AGENTS:
+            raise ValueError(workspace_agents.UNKNOWN_AGENT)
         workspace_agents.validate(
             agent, request.get("model", ""), request.get("effort", ""), self.home
         )
@@ -2364,7 +2366,7 @@ class Workspaces:
             )
         request = dict(launch)
         if review:
-            if not cross or launch["agent"] not in {"claude", "codex"}:
+            if not cross or launch["agent"] not in {"claude", "codex", "agy"}:
                 raise ValueError("--review requests a different provider")
             if parent["sandbox"] != "bwrap" or parent["machine"] is None:
                 raise ValueError("Cross-agent review approval requires a worker's broker")
@@ -2882,8 +2884,8 @@ class Workspaces:
         if not task.strip() or len(task) > 32000 or "\0" in task:
             raise ValueError("Supply a task of 1–32,000 characters")
         # Settings shared by every item are refused once rather than once per item.
-        if request.get("agent", "codex") not in {"codex", "claude"}:
-            raise ValueError("Select Codex or Claude")
+        if request.get("agent", "codex") not in workspace_agents.AGENTS:
+            raise ValueError(workspace_agents.UNKNOWN_AGENT)
         workspace_agents.validate(
             request.get("agent", "codex"),
             request.get("model", ""),

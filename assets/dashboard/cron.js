@@ -17,7 +17,7 @@
   const FAILING = new Set(["failed", "timed_out", "error", "attention"]);
   // A run in these is flagged until dismissed; the latest raises an alert here or on Needs you.
   const DISMISSABLE = new Set([...FAILING, "interrupted"]);
-  const AGENTS = { codex: "Codex", claude: "Claude" };
+  const AGENTS = { codex: "Codex", claude: "Claude", agy: "Antigravity" };
   const TRIGGERS = { schedule: "Scheduled", manual: "Run now" };
   let snapshot = null;
   let busy = false;
