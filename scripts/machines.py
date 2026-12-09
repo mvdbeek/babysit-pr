@@ -45,7 +45,8 @@ MAX_SKILLS = 64
 # A file below a worker's home kept the same as in this user's chezmoi source (home_sync):
 # only these, as the worker checks again for itself.
 HOME_FILE = re.compile(
-    r"\.claude/CLAUDE\.md|\.codex/AGENTS\.md|\.local/bin/[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
+    r"\.claude/CLAUDE\.md|\.codex/AGENTS\.md|\.gemini/GEMINI\.md"
+    r"|\.local/bin/[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
 )
 MAX_HOME_FILES = 64
 # Helpers that would shadow a tool agents or babysit run, in any case.
@@ -289,7 +290,8 @@ def _home_files(value, name):
         if not isinstance(path, str) or not HOME_FILE.fullmatch(path):
             raise ValueError(
                 f"Invalid home_files entry {str(path)[:80]!r} for machine {name}: only "
-                ".claude/CLAUDE.md, .codex/AGENTS.md and .local/bin/<name> are synced"
+                ".claude/CLAUDE.md, .codex/AGENTS.md, .gemini/GEMINI.md and .local/bin/<name> "
+                "are synced"
             )
         helper = path.removeprefix(".local/bin/")
         if helper != path and helper.casefold() in RESERVED_HELPERS:
