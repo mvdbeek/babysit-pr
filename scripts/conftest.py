@@ -2,6 +2,7 @@
 
 import pytest
 import sandbox
+import workspace_agents
 import workspace_viewer
 from test_dashboard_cancel import server as server
 from test_pr_supervisor import harness as harness
@@ -34,6 +35,15 @@ def herdr_terminals(monkeypatch):
     monkeypatch.setenv("BABYSIT_TERMINALS", "herdr")
     for name in ("HC_TERMINAL_ID", "HERDR_ENV", "HERDR_PANE_ID", "HERDR_BIN_PATH"):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def no_agy_side_effects(monkeypatch):
+    """Launches never mark folders trusted in a real agy configuration, and the model
+    picker never asks a real `agy` for its models; the agy tests turn each back on."""
+    monkeypatch.setenv("BABYSIT_AGY_TRUST", "0")
+    monkeypatch.setattr(workspace_agents, "_agy", {})
+    monkeypatch.setattr(workspace_agents, "_refresh_agy", lambda home: None)
 
 
 @pytest.fixture(autouse=True)

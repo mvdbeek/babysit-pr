@@ -1,6 +1,6 @@
 ---
 name: babysit-pr
-description: Monitor GitHub PRs or branch CI, including Actions on a fork, using a shared watcher that resumes bounded Codex or Claude repairs. Use when asked to watch or babysit a PR or branch CI; supports one-shot status checks too. Also runs the review sweep, which reviews every open PR of configured repositories and every pending review request, from its cron job or when asked to review the open PRs.
+description: Monitor GitHub PRs or branch CI, including Actions on a fork, using a shared watcher that resumes bounded Codex, Claude or Antigravity CLI (agy) repairs. Use when asked to watch or babysit a PR or branch CI; supports one-shot status checks too. Also runs the review sweep, which reviews every open PR of configured repositories and every pending review request, from its cron job or when asked to review the open PRs.
 ---
 
 # PR Babysitter
@@ -93,6 +93,15 @@ An empty run list means waiting for CI, not success. Details and examples are in
    conversation and worktree; never select merely the newest transcript. Claude
    transcripts normally live at `~/.claude/projects/*/SESSION_UUID.jsonl`. The
    helper validates the UUID/cwd and saves the last model.
+   For the Antigravity CLI (`agy`), pass `--agent agy`. agy exports no
+   conversation ID to the commands it runs: give `--session` when the user or
+   herdr names it, otherwise the helper takes the conversation agy itself records
+   as running in exactly this `--cwd` (`~/.gemini/antigravity-cli/cache/last_conversations.json`,
+   only while an agy process holds that conversation's lock), and checks it against agy's conversation
+   index. Never read, copy or pass on agy's sign-in
+   (`~/.gemini/antigravity-cli/antigravity-oauth-token`): Antigravity's terms allow
+   it only inside the official `agy` runtime. Watches with agy run on this machine
+   only, not on workers.
    Identify its original herdr pane with an explicit pane ID, corroborated by
    worktree, title, and session history. Do not use the focused pane implicitly.
    In a herdr-core terminal (`$HC_TERMINAL_ID` is set) the pane ID is that value;
@@ -109,7 +118,8 @@ An empty run list means waiting for CI, not success. Details and examples are in
      --instructions 'Fix branch-related CI failures and valid review feedback for this PR; test, commit and push. Stop if user input is needed.'
    ```
 
-   Add `--agent claude` for a Claude conversation; never substitute Codex for it.
+   Add `--agent claude` for a Claude conversation, or `--agent agy` for an
+   Antigravity CLI one; never substitute Codex for either.
    Adjust instructions to the user's actual task and authorization. An optional
    `--max-repairs` caps all repair wakes across SHAs (default 5); the default
    repair timeout is 30 minutes and poll interval is 120 seconds.
@@ -118,7 +128,7 @@ An empty run list means waiting for CI, not success. Details and examples are in
    replaced, busy, or different-worktree pane blocks launches; never silently
    fall back to a background agent. Use `--headless` only if explicitly requested.
 
-4. **Automatic handoff is the default for Codex and Claude in herdr.** A
+4. **Automatic handoff is the default for Codex, Claude and agy in herdr**. A
    watch/babysit request includes scheduling the initial exit and release; do
    not ask for separate confirmation or stop at `awaiting_release` when
    automatic handoff is available. Respect an explicit request for manual exit

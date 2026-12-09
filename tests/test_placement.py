@@ -119,6 +119,13 @@ def test_a_cron_job_outside_its_sandbox_stays_here():
     assert pl.exclusions({"kind": "scratch", "sandboxed": False}, FLEET, {}, {}, NOW) == {}
 
 
+def test_antigravity_is_placed_like_any_agent():
+    # Each machine signs agy in itself; babysit never copies a sign-in to a worker.
+    req = {"kind": "scratch", "agent": "agy"}
+    assert pl.exclusions(req, FLEET, {}, {}, NOW) == {}
+    assert choose({**req, "override": "box"}).machine == "box"
+
+
 def test_other_repositories_keep_auto_here_but_a_worker_may_be_chosen():
     req = {"sandboxed": False, "also": ["base/other"]}
     soft = pl.Exclusion("takes other repositories only when chosen", True)

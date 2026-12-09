@@ -171,8 +171,8 @@ def other_git_dirs(job):
 def validate_settings(request, home, machine=None):
     """The agent, its options and the prompt; a worker's Claude account is checked there."""
     agent = request.get("agent")
-    if agent not in {"codex", "claude"}:
-        raise ValueError("Select Codex or Claude")
+    if agent not in workspace_agents.AGENTS:
+        raise ValueError(workspace_agents.UNKNOWN_AGENT)
     settings = {key: request.get(key) or "" for key in ("model", "effort", "claude_account")}
     if not all(isinstance(value, str) for value in settings.values()):
         raise ValueError("Invalid agent settings")
@@ -396,11 +396,12 @@ def remote_command(job, machine, found, staged, effort, extra=(), directories=()
     if backend == "bwrap":
         if not found["launcher"]:
             raise ValueError(f"babysit-bwrap is not installed under {machine.babysit_root} there")
-        own = (
-            f"--claude-config-dir={found['claude_home']}"
-            if job["agent"] == "claude"
-            else f"--codex-home={found['codex_home']}"
-        )
+        own = {
+            "claude": f"--claude-config-dir={found['claude_home']}",
+            "codex": f"--codex-home={found['codex_home']}",
+            # agy's configuration is always ~/.gemini; babysit-bwrap checks it is.
+            "agy": f"--agy-home={found['agy_home']}",
+        }[job["agent"]]
         confined = [
             own,
             *sandbox.flags(

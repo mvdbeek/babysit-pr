@@ -892,8 +892,10 @@
     if (!session.fork_of) return "";
     return session.subagent === "fork" ? " fork" : ` subagent (${session.subagent || "unknown"})`;
   }
+  const AGENT_LABELS = { claude: "Claude", codex: "Codex", agy: "Antigravity" };
+  const agentLabelOf = (agent) => AGENT_LABELS[agent] ?? "Codex";
   function sessionLabel(session) {
-    const agent = session.agent === "claude" ? "Claude" : "Codex";
+    const agent = agentLabelOf(session.agent);
     const account = session.claude_account ? ` (${session.claude_account})` : "";
     // Shown from the dashboard's own copy: the agent's session file is no longer listed.
     const kept = session.archived ? " · archived" : "";
@@ -901,7 +903,7 @@
     return `${date(session.updated)} · ${agent}${subagentLabel(session)}${account}${kept} · ${title}`;
   }
   function agentName(data) {
-    return data.session.agent === "claude" ? "Claude" : "Codex";
+    return agentLabelOf(data.session.agent);
   }
   function transcriptMeta(data) {
     const fork = data.session.fork_of;
@@ -997,7 +999,7 @@
         hit.role === "tool"
           ? hit.name || "Tool"
           : hit.role === "assistant"
-            ? `${hit.agent === "claude" ? "Claude" : "Codex"}${hit.kind === "summary" ? " summary" : ""}`
+            ? `${agentLabelOf(hit.agent)}${hit.kind === "summary" ? " summary" : ""}`
             : USER_KINDS[hit.kind || "prompt"] || "Prompt";
       const session = sessionLabel({ ...hit, id: hit.session });
       head.append(node("strong", who), " ", node("span", session, "ws-hit-session"));
@@ -1240,7 +1242,8 @@
   }
   function answerable(entry) {
     return (
-      openQuestion(entry) && /^(AskUserQuestion|request_user_input(_async)?)$/.test(entry.name)
+      openQuestion(entry) &&
+      /^(AskUserQuestion|request_user_input(_async)?|ask_question)$/.test(entry.name)
     );
   }
   // Claude joins a multiple-choice answer's labels with ", ", which labels may contain.
@@ -1264,7 +1267,7 @@
   // What decides how an open question is drawn: whether, and to whom, it can be answered.
   function questionAgent(entry) {
     const session = viewer?.data?.session?.id;
-    const kind = entry.name === "AskUserQuestion" ? "claude" : "codex";
+    const kind = { AskUserQuestion: "claude", ask_question: "agy" }[entry.name] ?? "codex";
     return agents.find((a) => a.agent === kind && a.session && a.session === session);
   }
   function answerState(entry) {
@@ -2123,7 +2126,7 @@
     return viewer ? stops.get(viewer.id) : undefined;
   }
   function agentTitle(agent) {
-    return { claude: "Claude", codex: "Codex" }[agent.agent] || agent.agent || "Agent";
+    return AGENT_LABELS[agent.agent] || agent.agent || "Agent";
   }
   function paneAgent(agent) {
     return `${agentTitle(agent)} in ${agent.pane}`;
@@ -2174,7 +2177,7 @@
   // The agent, named by its model and effort: a button that changes them where its session
   // can be resumed. Its pane is in the title.
   function agentIdentity(agent) {
-    if (!["claude", "codex"].includes(agent.agent) || !agent.session) {
+    if (!["claude", "codex", "agy"].includes(agent.agent) || !agent.session) {
       const name = node("strong", settingsText(agent), "ws-live-settings");
       name.title = settingsTitle(agent);
       return name;
@@ -2289,7 +2292,7 @@
     }
     // A worker's agent is quit through that worker's herdr, as a stop is.
     const worker = workerLabel(viewer.entry);
-    if (agent.session && draft?.path && ["claude", "codex"].includes(agent.agent)) {
+    if (agent.session && draft?.path && ["claude", "codex", "agy"].includes(agent.agent)) {
       const handoff = button(
         "handoff",
         "Change agent…",
@@ -2312,7 +2315,8 @@
       menu.push(handoff);
     }
     // Only where workers are registered, and for an agent whose session can resume there:
-    // one here goes to a worker, a worker's comes back to this machine.
+    // one here goes to a worker, a worker's comes back to this machine. An agy conversation
+    // lives in agy's own index there, which is never copied, so agy is not moved.
     if (hostLabel && agent.session && ["claude", "codex"].includes(agent.agent)) {
       const move = button(
         "move",

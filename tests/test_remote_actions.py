@@ -780,6 +780,7 @@ def test_a_linux_workers_resume_line_runs_its_babysit_bwrap():
         "claude_home": "/home/b/.claude",
         "claude_env": "/home/b/.claude",
         "codex_home": "/home/b/.codex",
+        "agy_home": "/home/b/.gemini",
         "launcher": "/home/b/b/scripts/babysit-bwrap",
     }
     chosen = {"id": CLAUDE_SID, "agent": "claude", "claude_account": "default"}

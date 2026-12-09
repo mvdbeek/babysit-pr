@@ -64,7 +64,8 @@ REMOTE_PROMPTS = "~/.local/state/babysit-pr/message-prompts"
 PROMPT_KEEP = 86400
 # Codex resumes in-process: on the shared background server a session whose feature
 # settings differ opens a dialog whose default, Cancel, a typed message then selects.
-RESUME = {"claude": ["--resume"], "codex": ["--no-daemon", "resume"]}
+# agy resumes a conversation by its ID, with the sign-in of the machine it runs on.
+RESUME = {"claude": ["--resume"], "codex": ["--no-daemon", "resume"], "agy": ["--conversation"]}
 # A resumed agent can take a while to be recognized; until then a repeat is refused.
 RECENT_RESUME = 120
 ENDED_WATCHES = {"closed", "stopped"}
@@ -597,7 +598,7 @@ def grant_credential(request, home, auth_home, minutes, read, notice):
         if target is None or target.get("session") != session:
             raise ValueError("That session is no longer running in this pane; refresh")
         if target.get("agent") not in RESUME:
-            raise ValueError("Only Claude and Codex agents can receive a credential")
+            raise ValueError("Only Claude, Codex and agy agents can receive a credential")
         try:
             info, procs, state, proc = agent_docker.inspect(target)
             if (info.get("agent_session") or {}).get("value") != session:
@@ -694,7 +695,7 @@ def change_settings(request, home=None, machine=None):
     if target is None or target.get("session") != session:
         raise ValueError("That session is no longer running in this pane; refresh")
     if target.get("agent") not in RESUME:
-        raise ValueError("Only Claude and Codex agents can change model or effort")
+        raise ValueError("Only Claude, Codex and agy agents can change model or effort")
     workspace_agents.validate(target["agent"], request["model"], request["effort"], home)
     move = None
     if account:
@@ -924,7 +925,9 @@ def restart_worker(request, home, machine, *, directory=None, docker=None):
     if not chosen:
         raise ValueError("The session is not recorded yet; nothing was stopped")
     found = remote_resume(home, machine, root, chosen)
-    expected = found["claude_home"] if target["agent"] == "claude" else found["codex_home"]
+    expected = found[
+        {"claude": "claude_home", "agy": "agy_home"}.get(target["agent"], "codex_home")
+    ]
     if config != expected:
         raise ValueError("Cannot preserve this agent's configuration; nothing was stopped")
     if process.get("cwd") != found["cwd"]:
@@ -1211,7 +1214,7 @@ def exit_agent(request, home=None, *, stop=True, machine=None, expected_process=
             raise ValueError("That session is no longer running in this pane; refresh")
         kind = target["agent"]
         if kind not in herdr_handoff.AGENTS:
-            raise ValueError("Only Claude and Codex agents can be quit from here")
+            raise ValueError("Only Claude, Codex and agy agents can be quit from here")
         info, procs, _ = herdr_handoff.inspect(pane, machine)
         matches = [
             p
@@ -1399,8 +1402,8 @@ def has_draft(screen, agent):
     """
     if not herdr_handoff.styled_screens():
         return False
-    if agent == "claude":
-        return bool(herdr_handoff.claude_composer(screen))
+    if agent in {"claude", "agy"}:
+        return bool(herdr_handoff.composer(screen, agent))
     # Codex's composer is its last "›" line, unless it shows the faint placeholder.
     typed = [
         line.lstrip()[1:].strip()
@@ -1882,6 +1885,7 @@ def answer_locked(request, home=None, machine=None):
     expected = {
         "claude": {"AskUserQuestion"},
         "codex": {"request_user_input", "request_user_input_async"},
+        "agy": {"ask_question"},
     }
     if asked["name"] not in expected[target["agent"]]:
         raise ValueError("That question's agent is no longer running in this pane; refresh")
@@ -1889,6 +1893,8 @@ def answer_locked(request, home=None, machine=None):
     steps = answer_steps(questions, request["answers"], target["agent"])
     if target["agent"] == "codex":
         return answer_codex(request, questions, steps, machine)
+    if target["agent"] == "agy":
+        return answer_agy(request, questions, agy_steps(questions, steps), running, machine)
     typed = False
     try:
         for question, keys in zip(questions, steps, strict=True):
@@ -1933,6 +1939,80 @@ def answer_locked(request, home=None, machine=None):
                 "The question is not on the agent's screen; answer it in Collie"
             ) from exc
         # Something was typed: never invite answering again from the start.
+        raise ValueError(f"Answered in part ({exc}); finish the question in Collie") from exc
+    return {"answered": True, "pane": pane}
+
+
+def agy_steps(questions, steps):
+    """``answer_steps``' keys as agy's dialog takes them.
+
+    A digit picks a single choice and goes on to the next question, or submits them all
+    on the last. A multiple-choice question's digits toggle its boxes; → goes on, and
+    Enter submits on the last. A written answer opens its field with the digit after the
+    options, and Enter goes on, or submits, once it is typed.
+    """
+    out = []
+    for index, (question, keys) in enumerate(zip(questions, steps, strict=True)):
+        if question["multi"]:
+            last = index == len(questions) - 1
+            keys = [k for k in keys if k != ("key", "right")] + [
+                ("key", "enter" if last else "right")
+            ]
+        out.append(keys)
+    return out
+
+
+def shows_agy_question(question, index, total):
+    """Whether agy's dialog shows this question: "Question 2/3: …" directly above its
+    numbered options (a multiple-choice one has check boxes) and the write-in after them.
+    The highlighted option is marked "> "."""
+    options = [
+        rf"(> )?{i}\. (\[.\] )?{re.escape(squash(o['label']))}"
+        for i, o in enumerate(question["options"], 1)
+    ] + [rf"(> )?{len(question['options']) + 1}\. Write-in\.\.\."]
+    heading = re.compile(
+        rf"(^| )Question {index}/{total}: {re.escape(squash(question['question']))} {options[0]}"
+    )
+    rest = [re.compile(rf"(^| ){option}") for option in options[1:]]
+    return lambda screen: bool(heading.search(screen)) and all(r.search(screen) for r in rest)
+
+
+def answer_agy(request, questions, steps, running, machine=None):
+    """Answer agy's question dialog: each question only once it shows, and nothing at
+    all unless the dialog does. While a model retries, say, keys would go to the
+    composer and be queued as a message instead."""
+    pane = request["pane"]
+    field = "Your answer:"
+    typed = False
+    try:
+        for index, (question, keys) in enumerate(zip(questions, steps, strict=True), 1):
+            current: dict = next((a for a in running() if a["pane"] == pane), {})
+            # herdr may call agy done while a written answer's field is open; the dialog
+            # itself is what is checked.
+            if (current.get("agent"), current.get("session")) != ("agy", request["session"]) or (
+                current.get("status") not in {"blocked", "done"}
+            ):
+                raise ValueError("the agent stopped waiting")
+            if not wait_for(
+                pane, shows_agy_question(question, index, len(questions)), machine=machine
+            ):
+                raise ValueError("the dialog did not show the next question")
+            for kind, value in whole_lines(keys):
+                if kind in {"text", "line"}:
+                    if not wait_for(pane, lambda screen: field in screen, machine=machine):
+                        raise ValueError("the answer field did not open")
+                    verb = "run" if kind == "line" else "send-text"
+                    run(*machines.herdr_argv(machine, "pane", verb, pane, value))
+                else:
+                    if value.isdigit() and field in dialog(pane, machine):
+                        raise ValueError("an answer field is already open")
+                    herdr("agent", "send-keys", pane, value, machine=machine)
+                typed = True
+    except (ValueError, subprocess.SubprocessError) as exc:
+        if not typed:
+            raise ValueError(
+                "The question is not on the agent's screen; answer it in Collie"
+            ) from exc
         raise ValueError(f"Answered in part ({exc}); finish the question in Collie") from exc
     return {"answered": True, "pane": pane}
 

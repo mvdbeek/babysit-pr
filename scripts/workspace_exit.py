@@ -23,6 +23,7 @@ import time
 import uuid
 from pathlib import Path
 
+import agy_cli
 import claude_accounts
 import herdr_handoff as handoff
 import pane_runner
@@ -160,7 +161,16 @@ def locate(target, since):
     """
     cwd = Path(target["cwd"])
     found = []
-    if target["agent"] == "claude":
+    if target["agent"] not in {"claude", "codex", "agy"}:
+        raise Leave("Quitting when done reads only Claude, Codex and agy transcripts; left open")
+    if target["agent"] == "agy":
+        # agy's index names each conversation's workspace; its transcript, its activity.
+        found = [
+            (agy_cli.transcript(session), session)
+            for session in agy_cli.conversations_in(cwd)
+            if written_since(agy_cli.transcript(session), since)
+        ]
+    elif target["agent"] == "claude":
         # Claude names a project folder after its cwd, every other character a dash.
         found = [
             (path, path.stem)
@@ -204,7 +214,11 @@ def known_session(target, session_id):
     A message goes to a session that may have started days ago, outside the date folders
     and launch time ``locate`` searches.
     """
-    if target["agent"] == "claude":
+    if target["agent"] not in {"claude", "codex", "agy"}:
+        raise Leave("Quitting when done reads only Claude, Codex and agy transcripts; left open")
+    if target["agent"] == "agy":
+        found = [path for path in [agy_cli.transcript(session_id)] if path.is_file()]
+    elif target["agent"] == "claude":
         homes = (
             [claude_accounts.account_home(target["claude_account"])]
             if target.get("claude_account")
@@ -282,7 +296,12 @@ def message_turn(rollout, agent, marker):
                 continue
             payload = item.get("payload") or {}
             text = None
-            if agent != "claude":
+            if agent == "agy":
+                # A message sent while agy works waits in its queue, then is a prompt.
+                if remote_probe.agy_prompted(item):
+                    turn = remote_probe.agy_turn_id(item)
+                    text = str(item.get("content") or "")
+            elif agent != "claude":
                 kind = (item.get("type"), payload.get("type"))
                 if kind == ("event_msg", "task_started"):
                     turn = payload.get("turn_id")
@@ -333,6 +352,10 @@ def first_turn(rollout, agent):
             except json.JSONDecodeError:
                 continue
             payload = item.get("payload") or {}
+            if agent == "agy":
+                if remote_probe.agy_prompted(item):
+                    return remote_probe.agy_turn_id(item)
+                continue
             if agent != "claude":
                 if item.get("type") == "event_msg" and payload.get("type") == "task_started":
                     return payload.get("turn_id")

@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -21,6 +22,7 @@ import pytest
 import remote_repair
 import session_locks
 from processes import wait_gone
+from test_agy_transcripts import SCHEMA as AGY_SCHEMA
 from test_remote_cron import git, short_tmp  # noqa: F401 (fixture)
 from test_remote_registration import (  # noqa: F401
     box,
@@ -68,7 +70,11 @@ if mode == "hang":
 if mode == "fail":
     sys.exit(3)
 reply = {{"status": "waiting", "summary": "Fixed on the worker"}}
-if Path(sys.argv[0]).name == "claude":
+if Path(sys.argv[0]).name == "agy":
+    sid = args[args.index("--conversation") + 1]
+    print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS",
+                      "conversation_id": sid, "structured_output": reply}}}}), flush=True)
+elif Path(sys.argv[0]).name == "claude":
     sid = args[args.index("--resume") + 1]
     print(json.dumps({{"type": "result", "subtype": "success", "session_id": sid,
                       "structured_output": reply}}), flush=True)
@@ -95,7 +101,7 @@ def worker(box, tmp_path, monkeypatch):  # noqa: F811
     registry(box["home"], babysit_root=str(app))
     bin_dir = tmp_path / "agents"
     bin_dir.mkdir()
-    for name in ("codex", "claude"):
+    for name in ("codex", "claude", "agy"):
         (bin_dir / name).write_text(AGENT)
         (bin_dir / name).chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
@@ -103,6 +109,20 @@ def worker(box, tmp_path, monkeypatch):  # noqa: F811
     # The worker runs this very code; the version handshake has its own test.
     monkeypatch.setattr(remote_repair, "check_version", lambda home, worker: None)
     return box
+
+
+def agy_conversation(home, cwd, sid):
+    """A top-level agy conversation in ``cwd``, recorded in ``home`` as agy records it."""
+    app = home / ".gemini" / "antigravity-cli"
+    (app / "brain" / sid / ".system_generated" / "logs").mkdir(parents=True)
+    (app / "brain" / sid / ".system_generated" / "logs" / "transcript_full.jsonl").write_text("")
+    with sqlite3.connect(app / "conversation_summaries.db") as db:
+        db.execute(AGY_SCHEMA)
+        db.execute(
+            "INSERT INTO conversation_summaries VALUES (?, ?, '', 0, '')",
+            (sid, json.dumps([Path(cwd).resolve().as_uri()])),
+        )
+    db.close()
 
 
 def dispatch(box, **changes):  # noqa: F811
@@ -190,6 +210,27 @@ def test_a_claude_repair_on_the_worker_uses_its_account(worker, tmp_path):
     assert (
         "--claude-config-dir=" + str((worker["worker"] / ".claude/accounts/oss").resolve()) in bwrap
     )
+
+
+def test_an_agy_repair_on_the_worker_uses_the_agy_signed_in_there(worker, tmp_path):
+    sid = str(uuid.uuid4())
+    agy_conversation(worker["worker"], worker["tree"], sid)
+    job, folder = dispatch(worker, agent="agy", session=sid)
+    assert job["rollout"] == str(
+        worker["worker"]
+        / ".gemini/antigravity-cli/brain"
+        / sid
+        / ".system_generated/logs"
+        / "transcript_full.jsonl"
+    )
+    supervisor.run_repair(worker["home"], job["id"], job["attempt"])
+    assert result(folder) == {"status": "waiting", "summary": "Fixed on the worker"}
+    [call] = calls(tmp_path)
+    assert call["argv"][:4] == ["--dangerously-skip-permissions", "--print=", "--conversation", sid]
+    # The prompt as one stream-json user message on stdin.
+    assert "Fix CI only" in json.loads(call["prompt"])["message"]["content"]
+    [bwrap] = (worker["worker"] / "bwrap-calls").read_text().splitlines()
+    assert f"--agy-home={worker['worker'].resolve()}/.gemini" in bwrap and "-- agy" in bwrap
 
 
 def test_a_failing_or_timed_out_repair_blocks_the_watch(worker, tmp_path, monkeypatch):

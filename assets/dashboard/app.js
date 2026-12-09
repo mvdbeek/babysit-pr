@@ -2837,6 +2837,9 @@ function promptHistory(task) {
 function quotaLeft(entry) {
   return entry?.left_percent == null ? "" : ` · ${Math.round(entry.left_percent)}% left`;
 }
+// The agents a launch can start, by the name the dashboard shows.
+const AGENT_NAMES = { codex: "Codex", claude: "Claude", agy: "Antigravity" };
+const agentName = (agent) => AGENT_NAMES[agent] ?? AGENT_NAMES.codex;
 const usageId = (agent, account) =>
   agent === "codex" ? "codex" : `claude:${account || "default"}`;
 const EFFORT_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
@@ -2874,8 +2877,8 @@ function agentFields({
   const usage = window.dashboardUsage;
   const agent = el("select");
   agent.id = "workspace-agent";
-  for (const value of ["codex", "claude"]) {
-    const option = el("option", value === "codex" ? "Codex" : "Claude");
+  for (const value of Object.keys(AGENT_NAMES)) {
+    const option = el("option", agentName(value));
     option.value = value;
     agent.append(option);
   }
@@ -3018,11 +3021,13 @@ function agentFields({
       settingsNote.textContent =
         choices?.note ??
         "Default keeps your settings. Codex model choices need its local model cache.";
+    else if (agent.value === "agy" && !choices?.models.length)
+      settingsNote.textContent =
+        "Default keeps your settings. Antigravity model choices appear once `agy models` has answered; reopen this dialog in a minute.";
   }
   function describeUsage() {
     for (const option of agent.options)
-      option.textContent =
-        (option.value === "codex" ? "Codex" : "Claude") + quotaLeft(usage?.best(option.value));
+      option.textContent = agentName(option.value) + quotaLeft(usage?.best(option.value));
     const best = usage?.best();
     const current = usage?.account(usageId(agent.value, account.value));
     usageNote.textContent = !best
@@ -3963,7 +3968,7 @@ async function newTaskDialog(prefill = {}, fromLink = false) {
       summary.textContent =
         "Execution settings · " +
         [
-          agent.value === "claude" ? "Claude" : "Codex",
+          agentName(agent.value),
           model.value || "default model",
           effort.selectedOptions[0]?.label || "default effort",
           agent.value === "claude" && account.value ? account.selectedOptions[0]?.label : null,
@@ -4236,7 +4241,7 @@ window.dashboardAgents = {
     if (!workspaceData.agent_choices) await loadWorkspaces();
     return agentFields(options);
   },
-  // The models and efforts New task offers for `agent` (claude or codex).
+  // The models and efforts New task offers for `agent` (codex, claude or agy).
   async choices(agent) {
     if (!workspaceData.agent_choices) await loadWorkspaces();
     return workspaceData.agent_choices?.[agent] ?? null;
@@ -4737,7 +4742,7 @@ function scheduledCard(task) {
       : request.action === "clone-and-create"
         ? "Clone and create workspace"
         : "Create workspace";
-  const agent = request.agent === "claude" ? "Claude" : "Codex";
+  const agent = agentName(request.agent);
   card.append(
     el(
       "small",
@@ -4823,12 +4828,7 @@ function waitingCard(op) {
     heading,
     el(
       "small",
-      [
-        action,
-        op.agent === "claude" ? "Claude" : "Codex",
-        op.machine && `On ${machineName(op.machine)}`,
-        op.started_by,
-      ]
+      [action, agentName(op.agent), op.machine && `On ${machineName(op.machine)}`, op.started_by]
         .filter(Boolean)
         .join(" · "),
       "scheduled-settings",

@@ -22,6 +22,7 @@ import threading
 import time
 from pathlib import Path
 
+import agy_cli
 import claude_accounts
 import machines
 import remote_probe
@@ -34,7 +35,7 @@ TIMEOUT = 8
 # read again this often; an agent's turn ending is a change, and is read at once.
 ACTIVITY_TTL = 60
 # Agents whose transcripts are found by their session ID.
-TRANSCRIPTS = {"claude", "codex"}
+TRANSCRIPTS = {"claude", "codex", "agy"}
 STATUSES = {"idle", "working", "blocked", "done", "unknown"}
 # Watches still in these states resume their session themselves.
 ENDED_WATCHES = {"closed", "stopped"}
@@ -110,7 +111,7 @@ def session_activity(home, machine, agents):
     # The stores the viewer reads this machine's transcripts from.
     codex = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "sessions"
     projects = [config / "projects" for config in claude_accounts.homes()]
-    return remote_probe.session_updates(wanted.values(), projects, codex)
+    return remote_probe.session_updates(wanted.values(), projects, codex, agy_cli.brain())
 
 
 class Roster:

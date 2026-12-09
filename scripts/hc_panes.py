@@ -17,11 +17,12 @@ What each herdr idea is here:
   it (``babysit.checkout``), or started in it. Its id is derived from the path, so a
   checkout keeps one id for good.
 * An **agent** is a terminal whose program reports a status (OSC 7501) as Claude Code
-  or Codex do, or whose foreground program is one of them. The status is the agent's
+  or Codex do, or whose foreground program is one of them or the Antigravity CLI (agy). The status is the agent's
   own word; no screen is read for it.
 * A **session** is the ``babysit.session`` label, set by the sandbox's broker on a
   worker. On this machine it is read from the agent itself: Claude's per-process
-  session record, or the rollout file a Codex has open.
+  session record, the rollout file a Codex has open, or the conversation agy last
+  opened in the terminal's directory.
 
 Not carried over, because herdr-core has no such thing: window focus, scroll position
 (a pane is never "scrolled"), styled screen reads (``read`` is plain text) and typing
@@ -36,6 +37,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import agy_cli
 import hc
 
 PREFIX = "hc-"
@@ -51,7 +53,7 @@ SEEN = "herdr.seen"
 
 SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ksh", "nu", "tcsh", "csh", "pwsh"}
 # The 7501 ``app`` each agent reports, and the name records use for it.
-AGENTS = {"claude-code": "claude", "claude": "claude", "codex": "codex"}
+AGENTS = {"claude-code": "claude", "claude": "claude", "codex": "codex", "agy": "agy"}
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 ROLLOUT = re.compile(rf"rollout-.*-({UUID.pattern})\.jsonl$")
 # What ``hc keys`` can press that is also a character, by the character it types.
@@ -149,7 +151,7 @@ def status(record: dict) -> dict:
 
 
 def agent_kind(record: dict, running: dict | None = None) -> str | None:
-    """codex or claude for a terminal running one; ``running`` is its process if known."""
+    """codex, claude or agy for a terminal running one; ``running`` is its process if known."""
     if running is None and at_prompt(record):
         return None  # A status left behind by an agent that returned to the shell.
     app = status(record).get("app")
@@ -395,6 +397,11 @@ def session(record: dict, running: dict | None) -> str | None:
     pid = running["pid"]
     if program(running.get("argv")) == "claude":
         return claude_session(pid, running.get("start")) or told
+    if program(running.get("argv")) == "agy":
+        # agy names no conversation per process: its record of the one running in the
+        # terminal's directory stands in.
+        cwd = foreground(record).get("cwd") or record.get("cwd")
+        return (agy_cli.latest_session(cwd) if isinstance(cwd, str) else None) or told
     mark = f"{pid}:{record.get('turn')}"
     if labelled and kept.get(SESSION_OF) == mark:
         return labelled

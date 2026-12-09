@@ -16,6 +16,7 @@ import issue_overview
 import machines
 import pr_workspaces as pw
 import pytest
+import workspace_agents
 import workspace_viewer
 from conftest import install_fakes
 from pr_overview import Overview
@@ -148,6 +149,11 @@ def local(tmp_path, monkeypatch):
     jobs = []
     manager = pw.Workspaces(tmp_path / "state", overview, lambda: jobs, src, issues=issues)
     return manager, pr, git, state, jobs
+
+
+# The background refresh as the dashboard runs it; the suite's fixture turns it off.
+REAL_REFRESH_AGY = workspace_agents._refresh_agy
+FIXTURE_AGY = [{"id": "fixture-agy-high", "label": "Fixture (High)", "efforts": []}]
 
 
 def finish(manager, key):
@@ -1186,6 +1192,43 @@ def test_helper_rejects_injection_before_git(local, helper, option, value, tmp_p
     assert "gh" not in json.loads(local[3].read_text())
 
 
+def test_agy_task_starts_with_a_model_agy_itself_lists(local, monkeypatch):
+    manager = local[0]
+    # The dashboard asks the installed (here fake) agy for its models, in the background.
+    monkeypatch.setattr(workspace_agents, "_refresh_agy", REAL_REFRESH_AGY)
+    assert workspace_agents.catalog(manager.home)["agy"]["models"] in ([], FIXTURE_AGY)
+    deadline = time.monotonic() + 10
+    while workspace_agents.catalog(manager.home)["agy"]["models"] != FIXTURE_AGY:
+        assert time.monotonic() < deadline, "agy models never answered"
+        time.sleep(0.05)
+    # Kept for the next start of the dashboard.
+    kept = json.loads((manager.home / workspace_agents.AGY_MODELS).read_text())
+    assert kept == {"models": FIXTURE_AGY}
+    with pytest.raises(ValueError, match="available model"):
+        manager.action(
+            {"id": "PR_one", "action": "create", "task": "Fix", "agent": "agy", "model": "x"}
+        )
+    with pytest.raises(ValueError, match="supported reasoning effort"):
+        manager.action(
+            {"id": "PR_one", "action": "create", "task": "Fix", "agent": "agy", "effort": "ultra"}
+        )
+    manager.action(
+        {
+            "id": "PR_one",
+            "action": "create",
+            "task": "Fix",
+            "agent": "agy",
+            "model": "fixture-agy-high",
+        }
+    )
+    op = finish(manager, "PR_one")
+    assert op["status"] == "complete", op["log"]
+    started = json.loads(local[3].read_text())["agents"][-1]
+    assert started["agent"] == "agy"
+    assert started["argv"][:2] == ["--model", "fixture-agy-high"]
+    assert started["argv"][-2] == "-i" and started["task"].startswith("Fix")
+
+
 def test_codex_catalog_missing_malformed_and_hidden(local):
     from workspace_agents import catalog
 
@@ -2128,7 +2171,7 @@ def test_batch_starts_now_by_default_and_reports_items_it_cannot_schedule(synced
         ({"items": [{"id": f"I_{n}"} for n in range(101)]}, "At most 100 tasks"),
         ({"items": [{"id": "I_one"}], "start_at": 0}, "within the next 30 days"),
         ({"items": [{"id": "I_one"}], "task": "  "}, "Supply a task"),
-        ({"items": [{"id": "I_one"}], "agent": "gpt"}, "Select Codex or Claude"),
+        ({"items": [{"id": "I_one"}], "agent": "gpt"}, "Select Codex, Claude or Antigravity"),
         ({"items": [{"id": "I_one"}], "model": "fixture-codex", "effort": "max"}, "effort"),
     ],
 )

@@ -29,6 +29,7 @@ import time
 import uuid
 from pathlib import Path
 
+import agy_cli
 import home_sync
 import machines
 import owned_process
@@ -418,7 +419,7 @@ def read_spec(path):
     job = spec.get("job") if isinstance(spec, dict) else None
     if (
         not isinstance(job, dict)
-        or job.get("agent") not in {"codex", "claude"}
+        or job.get("agent") not in {"codex", "claude", "agy"}
         or not isinstance(job.get("cwd"), str)
         or not job["cwd"].startswith("/")
         or type(job.get("repair_timeout")) is not int
@@ -493,10 +494,17 @@ def worker_main(spec_path):
         pr_supervisor.watch.save_state(folder / "schema.json", pr_supervisor.RESULT_SCHEMA)
         prompt_path = folder / "prompt.txt"
         prompt_path.write_text(spec["prompt"])
+        if job["agent"] == "agy":
+            # agy takes its prompt on stdin as one stream-json user message.
+            prompt_path = folder / "prompt.ndjson"
+            prompt_path.write_text(agy_cli.stdin_message(spec["prompt"]))
         features = tuple(spec.get("features", ()))
         local = {**job, "sandbox_backend": "bwrap", "sandbox_features": features}
         if job["agent"] == "claude":
             local["claude_command"] = sandbox.claude_launcher("bwrap", features)
+        elif job["agent"] == "agy":
+            # The worker's own agy, signed in there; no sign-in is ever copied to it.
+            local["agy_command"] = sandbox.agy_launcher("bwrap", features)
         else:
             # Codex writes its reply beside its schema, in a folder of their own that the
             # sandbox is given: never the run folder, whose result and pid it could forge.
@@ -540,12 +548,10 @@ def worker_main(spec_path):
                     start_new_session=True,
                 )
             (folder / "pid").write_text(json.dumps({"worker": os.getpid(), "agent": proc.pid}))
-            if job["agent"] == "claude" and pane:
-                import claude_runner
-
+            if job["agent"] in pr_supervisor.STREAMED and pane:
                 # Shown readably in the pane; the raw stream stays in agent.log.
                 output = threading.Thread(
-                    target=claude_runner.stream_output,
+                    target=pr_supervisor.STREAMED[job["agent"]].stream_output,
                     args=(proc.stdout, log, True),
                     daemon=True,
                 )
@@ -563,13 +569,13 @@ def worker_main(spec_path):
                 result = {"exit": code, "error": None}
                 if code == 0 and job["agent"] == "codex":
                     pr_supervisor.watch.save_state(folder / "reply.json", codex_reply(codex_out))
-                if code == 0 and job["agent"] == "claude":
-                    import claude_runner
-
+                if code == 0 and job["agent"] in pr_supervisor.STREAMED:
                     # For a pane repair's guardian, which never sees the stream.
                     pr_supervisor.watch.save_state(
                         folder / "reply.json",
-                        claude_runner.read_result(folder / "agent.log", job["session_id"]),
+                        pr_supervisor.STREAMED[job["agent"]].read_result(
+                            folder / "agent.log", job["session_id"]
+                        ),
                     )
             if lost.is_set():
                 raise KeyboardInterrupt()

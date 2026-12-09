@@ -36,6 +36,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import machines
+import remote_probe
 
 TOKENS = "worker-tokens.json"
 TOKEN = re.compile(r"[A-Za-z0-9_-]{20,128}")
@@ -193,6 +194,8 @@ def _count(value, what, limit):
     return value
 
 
+# The agents a worker runs, as the probe names them.
+AGENTS = remote_probe.AGENT_NAMES
 REGISTER = {
     "pr",
     "repo",
@@ -218,7 +221,7 @@ def register_args(home, machine, request):
     if not isinstance(request, dict) or set(request) != REGISTER:
         raise ValueError("Expected exactly the registration fields")
     agent = request["agent"]
-    if agent not in {"codex", "claude"}:
+    if agent not in AGENTS:
         raise ValueError("Invalid agent")
     branch = _optional(request["branch"], "branch", 200, BRANCH)
     # A branch watch has no PR; anything else names its own, never "auto".
@@ -268,9 +271,10 @@ def handoff_args(machine, request):
     if not isinstance(request, dict) or set(request) != HANDOFF:
         raise ValueError("Expected exactly the handoff fields")
     sessions = request["sessions"]
+    # A worker not yet updated names no agy session.
     if (
         not isinstance(sessions, dict)
-        or set(sessions) != {"codex", "claude"}
+        or set(sessions) not in ({"codex", "claude"}, set(AGENTS))
         or not any(sessions.values())
     ):
         raise ValueError("Invalid sessions")
@@ -309,7 +313,7 @@ def launch_args(machine, request):
     parent = request["parent"]
     if not isinstance(parent, dict) or set(parent) != PARENT:
         raise ValueError("Expected exactly the parent fields")
-    if parent["agent"] not in {"codex", "claude"}:
+    if parent["agent"] not in AGENTS:
         raise ValueError("Invalid parent agent")
     if type(parent["docker"]) is not bool:
         raise ValueError("Invalid parent Docker grant")
@@ -337,7 +341,7 @@ def local_parent(parent):
         "docker",
     }:
         raise ValueError("Expected exactly the parent fields")
-    if parent["agent"] not in {"codex", "claude"}:
+    if parent["agent"] not in AGENTS:
         raise ValueError("Invalid parent agent")
     if type(parent["docker"]) is not bool:
         raise ValueError("Invalid parent Docker grant")
@@ -568,7 +572,14 @@ def registration(args):
     if args.codex_command or args.claude_command:
         raise ValueError("Repairs on a worker always run in its own sandbox launcher")
     cwd = os.path.realpath(args.cwd)
-    session = args.session or (os.environ.get("CODEX_THREAD_ID") if args.agent == "codex" else None)
+    session = args.session or (
+        os.environ.get("CODEX_THREAD_ID")
+        if args.agent == "codex"
+        # agy names its conversation to no command: the one it holds open here.
+        else remote_probe.agy_latest_session(cwd)
+        if args.agent == "agy"
+        else None
+    )
     if not session:
         raise ValueError("Supply the exact --session UUID")
     pr = args.pr
@@ -602,18 +613,23 @@ def handoff_request(args):
     Both kinds of conversation are named, since one may run inside the other; the
     controller compares the watch's agent's with its own. The token decides the machine.
     """
+    cwd = os.path.realpath(os.getcwd())
     sessions = {
         agent: os.environ.get(name) or None
         for agent, name in (("claude", "CLAUDE_CODE_SESSION_ID"), ("codex", "CODEX_THREAD_ID"))
     }
+    # agy names its conversation to no command: the one it holds open here, if any.
+    sessions["agy"] = remote_probe.agy_latest_session(cwd)
     if not any(sessions.values()):
-        raise ValueError("Schedule the handoff from the registered Codex or Claude conversation")
+        raise ValueError(
+            "Schedule the handoff from the registered Codex, Claude or agy conversation"
+        )
     return {
         "id": args.id,
         "pane": args.pane,
         "timeout": args.timeout,
         "sessions": sessions,
-        "cwd": os.path.realpath(os.getcwd()),
+        "cwd": cwd,
         # A sandbox's broker names the transcript it found; from outside one, none.
         "rollout": None,
     }

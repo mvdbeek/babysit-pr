@@ -276,7 +276,10 @@ def cached(key, make, now=time.monotonic):
 
 
 def root_key(agent, account=None):
-    """The worker's skills folder a launch reads (``remote_probe.SKILL_ROOT``)."""
+    """The worker's skills folder a launch reads (``remote_probe.SKILL_ROOT``); None for
+    agy, whose skills (``~/.gemini/skills``) the sync does not manage."""
+    if agent == "agy":
+        return None
     if agent == "codex":
         return "codex"
     return "claude" if account in (None, "", "default") else f"claude:{account}"
@@ -317,7 +320,7 @@ def ensure(home, m, agent=None, account=None):
     """
     if m is None or m.skills is None:
         return None
-    own = [] if agent is None else [root_key(agent, account)]
+    own = [key for key in [root_key(agent, account) if agent else None] if key is not None]
     return sync(home, m, SKILLS, lambda: bundle(m.skills, home), own)
 
 

@@ -21,6 +21,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import agy_cli
+import claude_runner
 import dashboard_auth
 import gh_pr_watch as watch
 import github_cli
@@ -39,6 +41,10 @@ import voice_assistant
 SCRIPT = Path(__file__).resolve()
 SKILL = SCRIPT.parent.parent
 TERMINAL = {"stopped", "closed", "blocked"}
+# The agents a watch can resume; each has a ``--<agent>-command`` launcher option.
+LAUNCHERS = ("codex", "claude", "agy")
+# Agents whose repairs stream JSON events, by the module that reads them.
+STREAMED = {"claude": claude_runner, "agy": agy_cli}
 # Idle watches are not polled for CI, so their PR is checked separately: a merge or
 # close must end them without anyone cancelling by hand.
 IDLE = {"blocked", "paused", "awaiting_release"}
@@ -584,9 +590,11 @@ def codex_sandbox(job):
 
 def command_for(job, attempt_dir):
     if job.get("agent") == "claude":
-        import claude_runner
-
         return claude_runner.command_for(job, RESULT_SCHEMA)
+    if job.get("agent") == "agy":
+        return agy_cli.command_for(
+            job, RESULT_SCHEMA, sandbox.bind(job["agy_command"], "agy", job["cwd"])
+        )
     policy = codex_sandbox(job)
     cmd = [
         *sandbox.bind(job["codex_command"], "codex", job["cwd"]),
@@ -689,7 +697,6 @@ def run_repair(home, job_id, attempt):
             print(f"\nBabysitter: resuming {job['session_id']} for {job['summary']}\n", flush=True)
         if job.get("agent") == "claude":
             import claude_accounts
-            import claude_runner
         with session_locks.acquire(
             job.get("agent"), job["session_id"], job.get("claude_config_dir"), job.get("machine")
         ):
@@ -734,6 +741,7 @@ def run_repair(home, job_id, attempt):
                     config_env=job.get("claude_config_env", False),
                 )
             env.pop("CODEX_THREAD_ID", None)
+            streamed = job.get("agent") in STREAMED
             for key in ("CLAUDECODE", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
                 env.pop(key, None)
             env["BABYSIT_PR_REPAIR"] = job_id
@@ -742,21 +750,25 @@ def run_repair(home, job_id, attempt):
             # the user does.
             env.update(github_cli.NON_INTERACTIVE)
             live_log = (folder / "agent.log").open("wb")
-            with prompt_path.open() as prompt:
+            if job.get("agent") == "agy":
+                # agy takes its prompt on stdin as one stream-json user message.
+                stdin_path = folder / "prompt.ndjson"
+                stdin_path.write_text(agy_cli.stdin_message(prompt_path.read_text()))
+            else:
+                stdin_path = prompt_path
+            with stdin_path.open() as prompt:
                 proc = subprocess.Popen(
                     command_for(job, folder),
                     cwd=job["cwd"],
                     env=env,
                     stdin=prompt,
-                    stdout=subprocess.PIPE
-                    if job.get("pane") or job.get("agent") == "claude"
-                    else live_log,
+                    stdout=subprocess.PIPE if job.get("pane") or streamed else live_log,
                     stderr=subprocess.STDOUT,
                     start_new_session=True,
                 )
-                if job.get("agent") == "claude":
+                if streamed:
                     output_thread = threading.Thread(
-                        target=claude_runner.stream_output,
+                        target=STREAMED[job["agent"]].stream_output,
                         args=(proc.stdout, live_log, bool(job.get("pane"))),
                         daemon=True,
                     )
@@ -771,12 +783,12 @@ def run_repair(home, job_id, attempt):
                 raise RuntimeError(
                     f"{job.get('agent', 'codex')} exited {code}; inspect {folder / 'agent.log'}"
                 )
-            if job.get("agent") == "claude":
+            if streamed:
                 assert output_thread is not None
                 output_thread.join(timeout=5)
                 if output_thread.is_alive():
-                    raise RuntimeError("Claude output stream did not finish")
-                result = claude_runner.read_result(folder / "agent.log", job["session_id"])
+                    raise RuntimeError(f"{job['agent']} output stream did not finish")
+                result = STREAMED[job["agent"]].read_result(folder / "agent.log", job["session_id"])
                 watch.save_state(folder / "reply.json", result)
             else:
                 result = json.loads((folder / "reply.json").read_text())
@@ -1145,9 +1157,19 @@ def worker_launcher(worker, agent):
         env_pass=sandbox.REPAIR_ENV,
         features=("playwright", *(["gpg"] if "gpg" in worker.labels else [])),
     )
-    argv = ["claude", "--dangerously-skip-permissions"] if agent == "claude" else ["codex"]
+    # agy runs with the sign-in that worker's own agy keeps; none is ever copied there.
+    argv = {
+        "claude": ["claude", "--dangerously-skip-permissions"],
+        "codex": ["codex"],
+        "agy": ["agy", agy_cli.SKIP_PERMISSIONS],
+    }[agent]
     launcher = f"{worker.babysit_root.rstrip('/')}/scripts/babysit-bwrap"
     return [launcher, *sandbox.flags(grants, "bwrap"), "--", *argv]
+
+
+def launcher_selection(args):
+    """Whether a registration names a launcher of its own, for any agent."""
+    return any(getattr(args, f"{agent}_command", None) for agent in LAUNCHERS)
 
 
 def register(db, args):
@@ -1170,7 +1192,7 @@ def register(db, args):
                 f"A watch on {worker.label} names its PR (--pr URL, or a number with --repo) "
                 "or --branch"
             )
-        if args.codex_command or getattr(args, "claude_command", None):
+        if launcher_selection(args):
             raise ValueError(f"Repairs on {worker.label} always run in its own sandbox launcher")
         if not args.session:
             raise ValueError("Supply the exact --session UUID")  # Never this machine's.
@@ -1187,7 +1209,13 @@ def register(db, args):
         sid = args.session
     else:
         cwd = str(Path(args.cwd).resolve())
-        sid = args.session or (os.environ.get("CODEX_THREAD_ID") if agent_kind == "codex" else None)
+        sid = args.session
+        if not sid and agent_kind == "codex":
+            sid = os.environ.get("CODEX_THREAD_ID")
+        elif not sid and agent_kind == "agy":
+            # agy exports no conversation id: its own record of the conversation running
+            # in exactly this directory stands in (agy_cli.latest_session).
+            sid = agy_cli.latest_session(cwd)
     if not sid:
         raise ValueError("Supply the exact --session UUID")
     sid = str(uuid.UUID(sid))
@@ -1209,10 +1237,15 @@ def register(db, args):
         )
     elif agent_kind == "claude":
         import claude_accounts
-        import claude_runner
 
         selected = claude_accounts.validate(agent_kind, getattr(args, "claude_account", None))
         info = claude_runner.session_info(sid, cwd, args.rollout, selected)
+    elif agent_kind == "agy":
+        if getattr(args, "claude_account", None):
+            raise ValueError("A Claude account can only be selected for Claude")
+        if args.rollout:
+            raise ValueError("agy keeps its conversations itself; --rollout is not used")
+        info = agy_cli.session_info(sid, cwd)
     else:
         if getattr(args, "claude_account", None):
             raise ValueError("A Claude account can only be selected for Claude")
@@ -1244,12 +1277,8 @@ def register(db, args):
         if pr["closed"] or pr["merged"]:
             raise ValueError("PR is already closed")
         verify_worktree({"cwd": cwd}, pr)
-    selection = (
-        getattr(args, "claude_command", None) if agent_kind == "claude" else args.codex_command
-    )
-    if (agent_kind == "claude" and args.codex_command) or (
-        agent_kind == "codex" and getattr(args, "claude_command", None)
-    ):
+    selection = getattr(args, f"{agent_kind}_command", None)
+    if any(getattr(args, f"{other}_command", None) for other in LAUNCHERS if other != agent_kind):
         raise ValueError("Launcher must match --agent; do not replace the original agent kind")
     if worker is not None:
         command = worker_launcher(worker, agent_kind)
@@ -1259,6 +1288,9 @@ def register(db, args):
         command = sandbox.claude_launcher()
         if info["claude_permission_mode"] != "plan":
             info["claude_permission_mode"] = sandbox.LAUNCHER_PERMISSIONS
+    elif agent_kind == "agy" and not selection:
+        # agy has no sandbox of its own: repairs always run in babysit's.
+        command = sandbox.agy_launcher()
     else:
         command = json.loads(selection) if selection else [shutil.which(agent_kind) or agent_kind]
     if (
@@ -1351,7 +1383,7 @@ def main():
         "--machine", help="Registered machine id the worktree is on (default: this one)"
     )
     reg.add_argument("--session")
-    reg.add_argument("--agent", choices=["codex", "claude"], default="codex")
+    reg.add_argument("--agent", choices=list(LAUNCHERS), default="codex")
     reg.add_argument("--claude-account", help="Named Claude configuration directory (or default)")
     execution = reg.add_mutually_exclusive_group(required=True)
     execution.add_argument("--pane", help="Original herdr pane for every repair and continuation")
@@ -1367,6 +1399,9 @@ def main():
         "--codex-command", help="JSON argv prefix for an existing launcher; never shell text"
     )
     reg.add_argument("--claude-command", help="JSON argv prefix for an existing Claude launcher")
+    reg.add_argument(
+        "--agy-command", help="JSON argv prefix for an existing Antigravity CLI launcher"
+    )
     reg.add_argument("--poll-seconds", type=int, default=120)
     reg.add_argument("--max-repairs", type=int, default=5)
     reg.add_argument("--repair-timeout", type=int, default=1800)
@@ -1604,6 +1639,14 @@ def main():
                         raise ValueError(
                             "Exit this interactive Claude session before releasing its watch"
                         )
+                    # agy names no conversation to its commands, but holds a lock on the
+                    # one it runs: still open anywhere on this machine, it is not released.
+                    if (
+                        job.get("agent") == "agy"
+                        and job.get("machine") is None
+                        and agy_cli.running(job["session_id"])
+                    ):
+                        raise ValueError("Exit agy, which still has this conversation open")
                     if job.get("pane"):
                         import pane_runner
 

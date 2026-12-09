@@ -7,8 +7,8 @@ subcommand; use one home to share the global concurrency limit.
 
 ## Ownership
 
-Registration is inactive. Automatic exit and release is the default for Codex
-and Claude in herdr when handing off a watch; no separate automatic-exit
+Registration is inactive. Automatic exit and release is the default for Codex,
+Claude and agy in herdr when handing off a watch; no separate automatic-exit
 request is needed.
 Respect an explicit manual-exit or live foreground monitoring preference.
 Using the shared `--home`, `handoff WATCH_ID --pane PANE` schedules a detached
@@ -46,7 +46,8 @@ live conversation. `release` refuses from inside the watched conversation (its
 watch from a Claude Code session that names no conversation; another agent's session
 may release a watch whose conversation has exited. Each repair holds a flock (`scripts/session_locks.py`), one lease
 per machine and session owned by the controller, which every supervisor home there
-contends for: a local session's lock lives in `CLAUDE_CONFIG_DIR`/`CODEX_HOME` under
+contends for: a local session's lock lives in `CLAUDE_CONFIG_DIR`/`CODEX_HOME` (agy's
+`~/.gemini/antigravity-cli`) under
 `babysit-pr-locks/`, a worker machine's in
 `~/.local/state/babysit-pr/session-locks/<machine>/` on the controller. The same
 session id on two machines takes two leases. A `<session>.orphan` file beside a
@@ -76,6 +77,119 @@ Without a name, registration searches the known stores and infers the directory
 from the transcript; `--rollout` resolves an ambiguous session. Create a named
 login with `scripts/claude-account login NAME`. Existing watches without a saved
 directory continue to use their original environment behavior.
+
+### The Antigravity CLI (agy)
+
+What babysit needs from each agent, and how Claude Code, Codex and agy meet it, is
+set out in [agent-interactions.md](agent-interactions.md).
+
+Select `--agent agy` to resume an Antigravity CLI conversation. Babysit only ever
+runs Google's unmodified `agy` binary, through the interfaces the [Antigravity
+Additional Terms](https://antigravity.google/terms) permit: the interactive TUI and
+headless print mode. Section 6 of those terms forbids using Antigravity's credentials
+(its OAuth token) in any other software, modifying or bypassing the runtime, using it
+as a raw model proxy, and sharing or pooling one person's entitlement; a violation
+suspends Antigravity access. So:
+
+- Nothing in babysit reads, copies or forwards `~/.gemini/antigravity-cli/antigravity-oauth-token`
+  or calls Antigravity's services itself. Model choices come from `agy models`; there
+  is no Antigravity usage meter.
+- There are no Antigravity accounts to switch between, and agy runs on this machine
+  only: placement never sends it to a worker, `wt --agy` on a worker is refused, and
+  so is a watch there. Another machine would need its own `agy` sign-in, which
+  babysit never copies (a token seen from many hosts also looks like a stolen one).
+- Each repair is one bounded `agy` process. Keep the number of agy agents running at
+  once modest: one account's parallel runs hit per-minute rate limits.
+
+A repair runs `agy --print= --conversation SESSION_UUID --input-format stream-json
+--output-format stream-json --json-schema SCHEMA --dangerously-skip-permissions` in
+the OS sandbox (`sandbox.agy_launcher`: babysit-bwrap with `--agy-home=~/.gemini`
+on Linux, Safehouse with `~/.gemini` granted on macOS). The prompt goes on stdin as
+one stream-json user message (`prompt.ndjson` beside `prompt.txt`), readable text
+and tool calls stream into the original pane, the raw events go to `agent.log`, and
+the one `result` event must name the original conversation, report `SUCCESS` and
+carry a valid `structured_output`. A watch records no model: the conversation keeps
+its own unless the watch names one.
+
+agy exports no conversation ID to the commands it runs. Without `--session`,
+registration takes the conversation agy records in `cache/last_conversations.json` for
+exactly `--cwd`, and only while an agy process holds its flock on
+`presence/<id>.lock` (the file stays after agy exits; on Linux the lock is looked up in
+`/proc/locks`, never taken). `release` is refused while agy holds it, since agy cannot
+name its conversation to the release check as Claude and Codex do. Either way
+the conversation must be in agy's index (`conversation_summaries.db`, read read-only)
+as a top-level conversation whose workspace is the worktree or inside it. Its lock
+lives in `~/.gemini/antigravity-cli/babysit-pr-locks/`. herdr recognizes agy panes
+itself but takes no session for them (its agy detection ignores
+`report-agent-session`), so babysit fills in each local agy agent's session in
+herdr's answers the same way registration finds it; two agy agents in one
+directory are left without one. herdr-core finds the session the same way. A handoff
+is scheduled only from the conversation agy holds open in the watch's worktree.
+
+agy draws its composer as a ">" line between two rules, with its placeholder in
+grey (colour 8: SGR 90 from the terminal, `38;5;8` as herdr reads it) and typed text
+in the default colour or, for a slash command, blue. Its footer, below the
+composer, says `esc to cancel` while a turn runs or a menu is open, `Press up to edit
+queued messages` while messages wait (each listed above the composer with `(alt+m to
+send immediately)`), and `N task(s) · /tasks` while background tasks run, whose end
+can resume the turn; any of them, or a leftover `press ctrl+d again to exit`, holds
+an exit. agy is always asked to leave with a typed `/exit`, and Enter follows only
+once its composer holds exactly that, as for a Claude on a worker; on herdr-core it is
+submitted whole. agy exits on `/exit` at once, even with tasks running.
+
+`wt --agy` starts `agy --dangerously-skip-permissions [--model M] [--effort E] -i
+"$(cat BRIEF)"` in the sandbox, after adding the checkout to agy's
+`trustedWorkspaces` so its folder trust question cannot stall an unattended launch.
+On macOS the line is typed as `agy …` for an `agy()` shell function to run in
+Safehouse, as `claude()` and `codex()` do; define one there.
+
+agy writes each conversation's steps, one JSON object per step as it finishes, to
+`brain/<id>/.system_generated/logs/transcript_full.jsonl`; babysit only reads that
+file, as it reads Claude's and Codex's. It is the watch's recorded transcript
+(`rollout`): a turn starts at a typed `USER_INPUT` step (the text inside agy's
+`<USER_REQUEST>` wrapper) and is complete at a model step that calls no tool, or only
+`finish`, as print mode ends one. The "You did not call any tools" step print mode adds
+is not a prompt. The transcript viewer lists a checkout's agy conversations from that
+file with the workspace agy's index records, and shows prompts, replies, tool calls
+with their output (the outputs follow their calls in order) and API errors; agy's
+thinking and injected system steps are left out. A recorded agy conversation resumes
+from the composer with `agy --conversation <id>` on the machine that recorded it. The dashboard
+keeps parsed agy transcripts in its archive like the others, but not the raw file:
+that file alone would not bring a conversation back. Quitting when done
+(`--exit-when-done`, and a message sent with **Quit the agent when it is done**),
+**Quit agent**, **Change agent…**, and restarting a running agy with another model or
+effort (`agy --conversation <id> --model …`) or, in Safehouse, other grants work as
+for Claude: the launch's conversation is the one agy's index records for the
+worktree whose transcript was written since. A running agy's model is read from its
+command line, else from its transcript's newest reply.
+
+agy asks with its `ask_question` tool, which the transcript records as soon as it is
+called (`questions: [{question, options, is_multi_select}]`) and answers as its output,
+one `A<n>: …` line per question, several choices joined with ", ". The viewer shows
+the questions, then those answers. herdr calls agy blocked while its dialog waits (and,
+briefly, done while a written answer's field is open). The dialog shows one question
+at a time, "Question 2/3: …" above numbered options (`[ ]` boxes for a multiple-choice
+one) and a final "Write-in...". A digit picks a single choice and goes on to the next
+question, or submits them all on the last; a multiple-choice question's digits toggle
+its boxes, → goes on and Enter submits on the last; the write-in's digit opens a "Your
+answer:" field that Enter goes on from, or submits. The dashboard answers in that way,
+each question only once the dialog shows it as agy numbers it: while a model retries,
+say, keys would reach the composer and be queued as a message instead.
+
+On a worker, agy runs with that worker's own sign-in: run `agy` there once and sign in,
+as `codex login` is run on each worker. babysit never copies `antigravity-oauth-token`
+(or the keyring) anywhere, and reads none of it. The worker's probe reads its agy state
+itself: sessions and transcripts under `~/.gemini/antigravity-cli/brain`, turns, watch
+registrations (`session_info`), and, since herdr names no agy's session, the
+conversation each agy holds open in its directory (`agy_sessions`, from
+`last_conversations.json` and the presence flock in `/proc/locks`), which the
+controller fills into herdr's answers about that worker. Launches, resumes, restarts
+with other grants, quitting when done, handoffs and repairs work there as for Codex.
+A sandboxed agy's broker finds its conversation from the presence lock its own agy
+process holds, and refuses requests for any other. A cross-agent review may ask for
+agy as reviewer, or be asked for from an agy sandbox; the worker's agy is checked as
+signed in with `agy models`, which fails with "Please sign in" otherwise. An agy
+conversation is not moved between machines: it lives in agy's own index there.
 While a dashboard is open, the daemon also reads subscription usage for Codex and
 each Claude login (at most every 5 minutes, off its loop thread) into
 `llm-usage.json`; the dashboard uses it to default new tasks to the login with
@@ -339,7 +453,7 @@ tests set `sandbox.DEFAULT`.
 
 On Linux the default Claude launcher is `scripts/babysit-bwrap` (bash 4.1 or
 later), a bubblewrap wrapper taking Safehouse's `--add-dirs`, `--env-pass` and `--enable=docker,playwright`
-options (and `--enable=gpg`, below), plus `--claude-config-dir` or `--codex-home`, before `--` and the command.
+options (and `--enable=gpg`, below), plus `--claude-config-dir`, `--codex-home` or `--agy-home`, before `--` and the command.
 It mounts the system read-only, gives the agent an empty `$HOME`, and allows
 writes only to `--add-dirs`, the one agent configuration directory it is given
 (exported as `CLAUDE_CONFIG_DIR` or `CODEX_HOME`; Claude always gets an explicit
@@ -396,7 +510,9 @@ launch of the same account: for Claude `settings.json` (hooks, status line, help
 commands), `CLAUDE.md`, `agents`, `commands`, `hooks`, `output-styles`, `plugins`,
 `rules`, `session-env` (scripts Claude sources before Bash commands), `skills` and
 `workflows`; for Codex `config.toml`, `hooks.json`, `AGENTS.md`,
-`AGENTS.override.md`, `packages`, `plugins`, `prompts`, `rules` and `skills`. A
+`AGENTS.override.md`, `packages`, `plugins`, `prompts`, `rules` and `skills`; for
+agy `GEMINI.md`, `skills`, `config/config.json`, `config/mcp_config.json`,
+`antigravity-cli/settings.json`, `antigravity-cli/builtin` and `antigravity-cli/plugins`. A
 missing one is first created empty (`{}` for JSON), since an agent could otherwise
 create it for the next launch; a link there is refused, since binding it would
 follow it outside the sandbox (copy a shared `settings.json` into each account
@@ -435,10 +551,12 @@ sandbox), the whole sandbox cache root, a shell or session startup file
 `.pam_environment`, `~/.config/autostart`, `~/.config/environment.d`), a user
 service definition (`~/.config/systemd`, `~/.local/share/systemd`,
 `~/.local/share/dbus-1`) or git's user configuration (`.gitconfig`,
-`~/.config/git`) are refused, as are newlines. The agent homes `~/.claude` and
-`~/.codex` are refused too, except as the matching configuration directory:
+`~/.config/git`) are refused, as are newlines. The agent homes `~/.claude`,
+`~/.codex` and `~/.gemini` are refused too, except as the matching configuration directory:
 `--claude-config-dir` may be `~/.claude` itself or one of its
-`accounts/<name>`, and `--codex-home` may be `~/.codex`. When the default
+`accounts/<name>`, `--codex-home` may be `~/.codex`, and `--agy-home` must be
+`~/.gemini`, since agy finds it through `$HOME` alone (nothing is exported for it,
+and an agy sandbox gets no registration broker, since agy runs on no worker). When the default
 account `~/.claude` is bound, its `accounts` directory is always covered by an
 empty tmpfs, so that agent never reaches the named accounts nor plants a link
 where they will be. babysit-bwrap also

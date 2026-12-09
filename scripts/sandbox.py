@@ -6,7 +6,7 @@ starts, so supporting another harness only takes its launch argv. Backends:
 
 - ``safehouse`` (macOS): Agent Safehouse. Headless repairs use the verified
   ``claude_safehouse.zsh`` launcher. Typed launches rely on the user's interactive
-  ``safe``/``claude()``/``codex()`` shell functions, which read ``SAFE_ENABLE``,
+  ``safe``/``claude()``/``codex()``/``agy()`` shell functions, which read ``SAFE_ENABLE``,
   ``SAFEHOUSE_ADD_DIRS`` and ``SAFEHOUSE_ENV_PASS``; babysit only sets those.
 - ``bwrap`` (Linux): ``babysit-bwrap``, a bubblewrap wrapper taking Safehouse's flags.
   It discovers no grants itself: babysit passes the worktree, its git directory and the
@@ -26,6 +26,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
+import agy_cli
 import safe_git
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -122,6 +123,21 @@ def claude_launcher(name: str | None = None, features: Sequence[str] = ()) -> li
         raise ValueError("Headless Claude repairs only run inside a sandbox")
     argv = ["claude", "--dangerously-skip-permissions"]
     return wrap(argv, Grants(env_pass=REPAIR_ENV, features=("playwright", *features)), name)
+
+
+def agy_launcher(name: str | None = None, features: Sequence[str] = ()) -> list[str]:
+    """The headless Antigravity CLI repair launcher; agy's own options follow it.
+
+    Safehouse knows nothing of agy's configuration, so ``~/.gemini`` is granted to it
+    explicitly; babysit-bwrap is given it as agy's configuration (``confinement``).
+    """
+    name = backend(name)
+    if name == "none":
+        raise ValueError("Headless Antigravity repairs only run inside a sandbox")
+    grants = Grants(env_pass=REPAIR_ENV, features=("playwright", *features))
+    if name == "safehouse":
+        grants = grants._replace(add_dirs=(str(agy_cli.gemini_dir()),))
+    return wrap(["agy", agy_cli.SKIP_PERMISSIONS], grants, name)
 
 
 # The Docker sockets Safehouse's docker integration grants (agent_docker inspects them too).
@@ -279,8 +295,8 @@ def confinement(
 
     That is ``worktree`` with its git directory, and the one configuration directory of
     the harness: ``claude_config_dir`` or the inherited account for Claude, which always
-    gets an explicit directory so that its ``.claude.json`` lives inside it, and
-    ``CODEX_HOME`` or ``~/.codex`` for Codex.
+    gets an explicit directory so that its ``.claude.json`` lives inside it,
+    ``CODEX_HOME`` or ``~/.codex`` for Codex, and ``~/.gemini`` for the Antigravity CLI.
     """
     words = flags(Grants(add_dirs=git_dirs(worktree) if worktree else ()), "bwrap")
     agent = Path(agent).name
@@ -291,6 +307,8 @@ def confinement(
         words.insert(0, f"--claude-config-dir={config}")
     elif agent == "codex":
         words.insert(0, f"--codex-home={os.environ.get('CODEX_HOME') or Path.home() / '.codex'}")
+    elif agent == "agy":
+        words.insert(0, f"--agy-home={agy_cli.gemini_dir()}")
     return words
 
 

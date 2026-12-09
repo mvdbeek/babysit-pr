@@ -142,7 +142,10 @@ def test_new_task_defaults_to_the_login_with_most_quota_left(page, usage, new_ta
     dialog.locator(".execution-settings > summary").click()
     agent = dialog.get_by_label("Agent", exact=True)
     expect(agent).to_have_value("claude")
-    expect(agent.locator("option")).to_have_text(["Codex · 30% left", "Claude · 85% left"])
+    # babysit reads no Antigravity quota (only agy itself may use its sign-in).
+    expect(agent.locator("option")).to_have_text(
+        ["Codex · 30% left", "Claude · 85% left", "Antigravity"]
+    )
     accounts = dialog.get_by_label("Claude account", exact=True)
     expect(accounts).to_have_value("work")
     expect(accounts.locator("option")).to_have_text(["Default · 50% left", "work · 85% left"])

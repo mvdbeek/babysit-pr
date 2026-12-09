@@ -1,6 +1,6 @@
 # PR babysitter
 
-A shared watcher that waits for GitHub CI and PR activity without keeping coding agents alive. Bounded Codex and Claude repairs resume the original conversation in its original herdr pane. The local dashboard shows watches, CI, feedback awaiting approval, repair logs, and cleanup readiness.
+A shared watcher that waits for GitHub CI and PR activity without keeping coding agents alive. Bounded Codex, Claude and Antigravity CLI (`agy`) repairs resume the original conversation in its original herdr pane. agy runs only as Google's own binary, on this machine; see [the supervisor reference](references/supervisor.md#the-antigravity-cli-agy) for how babysit keeps to Antigravity's terms. The local dashboard shows watches, CI, feedback awaiting approval, repair logs, and cleanup readiness.
 
 The skill instructions and operating details are in [SKILL.md](SKILL.md) and [the supervisor reference](references/supervisor.md). Terminals can be kept in herdr-core instead of herdr; see [herdr-core terminals](references/herdr-core.md). The dashboard frontend lives in `assets/dashboard/`; its HTTP server is `scripts/dashboard.py`. `scripts/pr_supervisor.py` owns the queue and repair lifecycle.
 

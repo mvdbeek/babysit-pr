@@ -1228,8 +1228,8 @@ def launch_binding(**fields) -> dict:
         raise ValueError(f"origin must be one of {', '.join(LAUNCH_ORIGINS)}")
     if not isinstance(fields.get("cwd"), str) or not fields["cwd"].startswith("/"):
         raise ValueError("cwd must be an absolute path")
-    if fields.get("agent") not in {"claude", "codex"}:
-        raise ValueError("agent must be claude or codex")
+    if fields.get("agent") not in {"claude", "codex", "agy"}:
+        raise ValueError("agent must be claude, codex or agy")
     if not isinstance(fields.get("docker", False), bool):
         raise ValueError("docker must be true or false")
     depth = fields.get("depth", 0)
@@ -1306,7 +1306,7 @@ def add_cli(sub) -> None:
         "launch-key", help="Mint a launch key for an agent started outside the dashboard"
     )
     launch.add_argument("--cwd", default=os.getcwd())
-    launch.add_argument("--agent", choices=["claude", "codex"], required=True)
+    launch.add_argument("--agent", choices=["claude", "codex", "agy"], required=True)
     launch.add_argument("--docker", action="store_true")
     launch.add_argument("--origin", choices=LAUNCH_ORIGINS, default="user")
     launch.add_argument("--config-dir")
