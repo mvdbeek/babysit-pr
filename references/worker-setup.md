@@ -315,6 +315,8 @@ models instead of "Please sign in". The sign-in stays in that worker's `~/.gemin
 babysit never copies it from another machine, and never reads it (the Antigravity
 terms allow its credentials only in the official CLI, for one person). Without it,
 New task still offers the worker for agy, and the launched agy asks to sign in.
+Claude and Codex sandboxes started after the first sign-in can run that agy too, for a
+review or second opinion, with the worker's sign-in; they never sign in themselves.
 
 **Claude accounts.** Name the worker's accounts like the controller's (for example
 `claude-account login oss` and `claude-account login psu`), so a job saved on the

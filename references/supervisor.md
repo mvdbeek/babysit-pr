@@ -92,7 +92,8 @@ as a raw model proxy, and sharing or pooling one person's entitlement; a violati
 suspends Antigravity access. So:
 
 - Nothing in babysit reads, copies or forwards `~/.gemini/antigravity-cli/antigravity-oauth-token`
-  or calls Antigravity's services itself. Model choices come from `agy models`; there
+  or calls Antigravity's services itself. A Claude or Codex sandbox may run that
+  machine's own `agy` with its own sign-in (see the sandbox section), never another's. Model choices come from `agy models`; there
   is no Antigravity usage meter.
 - There are no Antigravity accounts to switch between, and agy runs on this machine
   only: placement never sends it to a worker, `wt --agy` on a worker is refused, and
@@ -588,6 +589,19 @@ login advice. An explicit path nested inside a shell can bypass that diagnostic,
 but still sees the same isolated HOME. This helper is guidance; authorization stays
 with the launcher and broker. A host update requires a fresh sandbox launch to get
 the helper and environment below.
+
+agy is the exception: a Claude or Codex sandbox on a Linux machine where agy has run
+(it has `~/.gemini`) gets that machine's agy and its sign-in, so the agent can ask agy
+for a review or second opinion with `agy -p`. `~/.gemini` is bound writable as in agy's
+own launch, with what agy runs code from (its settings, MCP configuration, skills and
+plugins) read-only on top. `agy` on the sandbox's `PATH` is `scripts/sandbox-agy`, which
+runs the real binary with `--dangerously-skip-permissions`: the sandbox is the boundary,
+as it is for the agent itself. It never signs in: without
+`~/.gemini/antigravity-cli/antigravity-oauth-token` it refuses, and asks for the user
+to sign in once in a terminal on that machine, outside any sandbox (over `ssh -t` on a
+worker). A sandbox sees that sign-in as soon as it exists. On a machine where agy has
+never run, `agy` is the isolation diagnostic until a sandbox is started after the first
+sign-in.
 
 Save reports in `$BABYSIT_ARTIFACT_DIR`, created under the persistent sandbox cache
 as `artifacts/`, or in an explicitly granted worktree. For example:

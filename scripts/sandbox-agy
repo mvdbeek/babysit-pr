@@ -1,0 +1,31 @@
+#!/bin/sh
+# agy on babysit-bwrap's PATH in a Claude or Codex sandbox, bound read-only: Google's
+# own agy, with the sign-in this machine already has (~/.gemini, bound into the
+# sandbox), run without asking for permissions, as the sandbox's own agent runs: the
+# sandbox is the boundary. It never signs in from here: a sign-in belongs to the person
+# at this machine, outside any agent's sandbox.
+if [ ! -e "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" ]; then
+  printf '%s\n' \
+    'babysit-bwrap: agy is not signed in on this machine, and is not signed in from a sandbox.' \
+    'Ask the user to run agy once in a terminal on this machine, outside any sandbox (ssh -t on a worker), and sign in there.' \
+    'This sandbox uses that sign-in as soon as it exists; no restart is needed.' >&2
+  exit 2
+fi
+skip=--dangerously-skip-permissions
+for word in "$@"; do
+  [ "$word" != "$skip" ] || skip=
+done
+# The real agy: the first on PATH after this helper's directory.
+set -f
+IFS=:
+for dir in $PATH; do
+  case $dir in
+    '' | /tmp/babysit-bin) continue ;;
+  esac
+  if [ -f "$dir/agy" ] && [ -x "$dir/agy" ]; then
+    unset IFS
+    exec "$dir/agy" ${skip:+"$skip"} "$@"
+  fi
+done
+printf '%s\n' 'babysit-bwrap: agy is not installed on this machine.' >&2
+exit 127
