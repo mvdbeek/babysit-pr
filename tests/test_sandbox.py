@@ -822,8 +822,13 @@ def test_agy_confinement_and_headless_launcher(checkout, monkeypatch):
     ]
     launcher = sandbox.agy_launcher("bwrap")
     assert launcher[-3:] == ["--", "agy", "--dangerously-skip-permissions"]
-    # Safehouse knows nothing of agy, so its directory is granted explicitly.
-    assert f"--add-dirs={home / '.gemini'}" in sandbox.agy_launcher("safehouse")
+    assert "--enable=keychain" not in launcher
+    # Safehouse knows nothing of agy, so its directory and the Keychain its known agents
+    # get (gh's token, git's credential helper) are granted explicitly.
+    safehouse = sandbox.agy_launcher("safehouse")
+    assert f"--add-dirs={home / '.gemini'}" in safehouse
+    assert "--enable=keychain" in safehouse
+    assert safehouse[-3:] == ["--", "agy", "--dangerously-skip-permissions"]
     with pytest.raises(ValueError, match="sandbox"):
         sandbox.agy_launcher("none")
 

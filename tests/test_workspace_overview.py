@@ -3021,7 +3021,7 @@ def test_an_agy_conversation_resumes_by_its_id(exited, tmp_path, monkeypatch):
     value = agent_messages.send({"workspace": "w1", "resume": sid, "text": "go on"}, home)
     assert value["resumed"] == sid
     line = read(state)["runs"][0][1]
-    assert " safe agy --dangerously-skip-permissions " in line
+    assert " SAFE_ENABLE=keychain safe agy --dangerously-skip-permissions " in line
     assert f"--conversation {sid}" in line
     # agy resumes where its conversation was recorded, trusted for it there.
     words = shlex.split(line.split(" -i ")[0].split(" safe ", 1)[1])

@@ -105,7 +105,8 @@ suspends Antigravity access. So:
 A repair runs `agy --print= --conversation SESSION_UUID --input-format stream-json
 --output-format stream-json --json-schema SCHEMA --dangerously-skip-permissions` in
 the OS sandbox (`sandbox.agy_launcher`: babysit-bwrap with `--agy-home=~/.gemini`
-on Linux, Safehouse with `~/.gemini` granted on macOS). The prompt goes on stdin as
+on Linux, Safehouse with `~/.gemini` granted and `--enable=keychain` on macOS). The
+prompt goes on stdin as
 one stream-json user message (`prompt.ndjson` beside `prompt.txt`), readable text
 and tool calls stream into the original pane, the raw events go to `agent.log`, and
 the one `result` event must name the original conversation, report `SUCCESS` and
@@ -147,8 +148,10 @@ list it. The trust goes on the line rather than into agy's `settings.json`: agy 
 written (a `wt` inside Safehouse, a worker's line built on the controller). agy trusts
 exactly the listed directory, not one below it, so resumes and restarts name the
 directory they start agy in. On macOS the line calls `safe agy …` itself, with
-`"$HOME"/.gemini` added to `SAFEHOUSE_ADD_DIRS`, rather than assuming an `agy()` shell
-function like `claude()` and `codex()`.
+`"$HOME"/.gemini` added to `SAFEHOUSE_ADD_DIRS` and `keychain` to `SAFE_ENABLE`, rather
+than assuming an `agy()` shell function like `claude()` and `codex()`. Safehouse has no
+agy profile, so it does not add the Keychain it adds for the agents it knows; without
+it, `gh` cannot read its keyring token and git's credential helper fails.
 
 agy writes each conversation's steps, one JSON object per step as it finishes, to
 `brain/<id>/.system_generated/logs/transcript_full.jsonl`; babysit only reads that
