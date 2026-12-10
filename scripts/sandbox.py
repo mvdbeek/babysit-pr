@@ -8,8 +8,8 @@ starts, so supporting another harness only takes its launch argv. Backends:
   ``claude_safehouse.zsh`` launcher. Typed launches rely on the user's interactive
   ``safe``/``claude()``/``codex()`` shell functions, which read ``SAFE_ENABLE``,
   ``SAFEHOUSE_ADD_DIRS`` and ``SAFEHOUSE_ENV_PASS``; babysit only sets those. agy has no
-  such function to rely on: its line calls ``safe`` itself, with agy's flag and
-  ``~/.gemini`` granted.
+  such function to rely on: its line calls ``safe`` itself, with agy's flag,
+  ``~/.gemini`` granted and the Keychain enabled (``AGY_SAFEHOUSE``).
 - ``bwrap`` (Linux): ``babysit-bwrap``, a bubblewrap wrapper taking Safehouse's flags.
   It discovers no grants itself: babysit passes the worktree, its git directory and the
   agent's configuration directory explicitly.
@@ -42,6 +42,10 @@ SAFEHOUSE_FEATURES = {"docker": "docker", "playwright": "playwright-chrome", "gp
 # The saved Claude permission mode of a job whose sandbox launcher owns permissions.
 # Existing jobs store this value, so it keeps the name from before other backends.
 LAUNCHER_PERMISSIONS = "safehouse"
+# Safehouse integrations agy needs on top of a launch's own. Safehouse has no agy profile,
+# so it skips the Keychain it adds for the agents it knows (Claude, Codex, Gemini), and
+# gh's keyring token and git's osxkeychain or credential-manager helper fail inside it.
+AGY_SAFEHOUSE = ("keychain",)
 # What a terminal acts on as it reads typed input: never in a line a multiplexer types.
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 # Repair marker, and git and gh failing fast instead of prompting in unattended repairs.
@@ -130,8 +134,9 @@ def claude_launcher(name: str | None = None, features: Sequence[str] = ()) -> li
 def agy_launcher(name: str | None = None, features: Sequence[str] = ()) -> list[str]:
     """The headless Antigravity CLI repair launcher; agy's own options follow it.
 
-    Safehouse knows nothing of agy's configuration, so ``~/.gemini`` is granted to it
-    explicitly; babysit-bwrap is given it as agy's configuration (``confinement``).
+    Safehouse knows nothing of agy, so ``~/.gemini`` is granted to it explicitly and
+    its Keychain enabled (``AGY_SAFEHOUSE``); babysit-bwrap is given ``~/.gemini`` as
+    agy's configuration (``confinement``).
     """
     name = backend(name)
     if name == "none":
@@ -139,7 +144,11 @@ def agy_launcher(name: str | None = None, features: Sequence[str] = ()) -> list[
     grants = Grants(env_pass=REPAIR_ENV, features=("playwright", *features))
     if name == "safehouse":
         grants = grants._replace(add_dirs=(str(agy_cli.gemini_dir()),))
-    return wrap(["agy", agy_cli.SKIP_PERMISSIONS], grants, name)
+    argv = wrap(["agy", agy_cli.SKIP_PERMISSIONS], grants, name)
+    if name == "safehouse":
+        # Safehouse collects every --enable it is given.
+        argv.insert(1, "--enable=" + ",".join(AGY_SAFEHOUSE))
+    return argv
 
 
 # The Docker sockets Safehouse's docker integration grants (agent_docker inspects them too).
@@ -263,8 +272,12 @@ def typed_line(
         command = shlex.join(words)
         if permission_mode or agy:
             command = "safe " + shlex.join([words[0], *permissions, *words[1:]])
-        if "docker" in grants.features:
-            command = f"SAFE_ENABLE=docker {command}"
+        enable = [
+            *(["docker"] if "docker" in grants.features else []),
+            *(AGY_SAFEHOUSE if agy else ()),
+        ]
+        if enable:
+            command = f"SAFE_ENABLE={','.join(enable)} {command}"
         # Each extends the list safe.env exports. agy's configuration is typed, for the
         # shell of the machine it runs on to expand, as agy finds it through $HOME; a
         # caller may stage its prompt for every `stage` call.

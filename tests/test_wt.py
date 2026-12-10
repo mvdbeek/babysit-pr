@@ -513,7 +513,8 @@ def test_permission_mode_auto_runs_safe_without_the_bypass(monkeypatch, tmp_path
 
 def test_agy_on_macos_calls_safe_with_its_bypass_and_its_configuration():
     # No agy() shell function is assumed: a bare `agy` would run outside Safehouse and
-    # stop at every permission question.
+    # stop at every permission question. Safehouse has no agy profile, so the Keychain
+    # its known agents get (gh's token, git's credential helper) is enabled by name.
     also = [wt.AlsoCheckout("/src/a", "/wt/a", "/src/a/.git")]
     line = wt.agent_command(
         "agy",
@@ -528,13 +529,13 @@ def test_agy_on_macos_calls_safe_with_its_bypass_and_its_configuration():
     )
     assert line == (
         'SAFEHOUSE_ADD_DIRS=${SAFEHOUSE_ADD_DIRS:+$SAFEHOUSE_ADD_DIRS:}"$HOME"/.gemini:$(cat /tmp/g) '
-        "SAFE_ENABLE=docker safe agy --dangerously-skip-permissions --add-dir /wt/a "
+        "SAFE_ENABLE=docker,keychain safe agy --dangerously-skip-permissions --add-dir /wt/a "
         """--settings '{"trustedWorkspaces":["/wt/x"]}' -i "$(cat /tmp/p)\""""
     )
     # ~/.gemini is typed, never staged: a resume stages its prompt for every call.
     assert wt.agent_command("agy", "", "", "", lambda _: "/tmp/p", backend="safehouse") == (
         'SAFEHOUSE_ADD_DIRS=${SAFEHOUSE_ADD_DIRS:+$SAFEHOUSE_ADD_DIRS:}"$HOME"/.gemini '
-        "safe agy --dangerously-skip-permissions"
+        "SAFE_ENABLE=keychain safe agy --dangerously-skip-permissions"
     )
 
 
