@@ -171,6 +171,10 @@ DETAILS = {
     "codex": lambda path: codex_details(path),
     "agy": lambda path: agy_cli.details(path),
 }
+# Raised when an agent's details are read differently, so details saved before, the
+# sessions they left out among them, are read again. agy 1: a conversation whose
+# index row names no workspace takes its directory from agy's per-directory record.
+DETAILS_REVISION = {"agy": 1}
 
 
 class Closed(ValueError):
@@ -590,11 +594,14 @@ def question_pending(tool):
 
 
 def details(path, agent):
-    """A session file's details, read again only when the file changes."""
+    """A session file's details, read again only when the file changes, or when how
+    its agent's are read changes (``DETAILS_REVISION``)."""
     try:
         current = version(path.stat())
     except OSError:
         return None
+    if agent in DETAILS_REVISION:
+        current = (*current, DETAILS_REVISION[agent])
     key = str(path)
     with _lock:
         cached = _details.get(key)

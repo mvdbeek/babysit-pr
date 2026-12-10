@@ -93,11 +93,13 @@ def agy_home(tmp_path, monkeypatch):
     app.mkdir()
 
     def record(sid, workspace, steps, parent="", depth=0):
+        # agy leaves some conversations' workspaces empty: given None, so is this one's.
+        uris = "" if workspace is None else json.dumps([Path(workspace).resolve().as_uri()])
         with sqlite3.connect(app / "conversation_summaries.db") as db:
             db.execute(SCHEMA)
             db.execute(
                 "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, '')",
-                (sid, json.dumps([Path(workspace).resolve().as_uri()]), parent, depth),
+                (sid, uris, parent, depth),
             )
         file = agy_cli.transcript(sid)
         file.parent.mkdir(parents=True)
@@ -230,6 +232,23 @@ def test_sessions_of_a_checkout_list_its_agy_conversations(agy_home, tmp_path):
     # Its transcript alone would not resume it, so none is kept to write back.
     assert workspace_viewer.session_store("agy", file) is None
     assert agy_cli.conversations_in(checkout) == [sid]
+
+
+def test_a_conversation_without_workspaces_is_found_by_agys_last_conversation(agy_home, tmp_path):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    sid, unplaced = str(uuid.uuid4()), str(uuid.uuid4())
+    file = agy_home(sid, None, CONVERSATION)
+    agy_home(unplaced, None, [prompt(0, "Nowhere")])
+    cache = remote_probe.agy_app() / "cache"
+    cache.mkdir()
+    (cache / "last_conversations.json").write_text(json.dumps({str(checkout): sid.upper()}))
+    # What an earlier read saved for the transcript as it is: no session.
+    workspace_viewer.store().put_details(str(file), workspace_viewer.version(file.stat()), None)
+    assert [s["id"] for s in workspace_viewer.sessions(checkout)] == [sid]
+    assert workspace_viewer.session_anywhere(unplaced) is None
+    assert agy_cli.conversations_in(checkout) == [sid]
+    assert agy_cli.session_info(sid, str(checkout))["rollout"] == str(file)
 
 
 def test_a_transcript_path_names_its_conversation_only_inside_agys_store(agy_home):

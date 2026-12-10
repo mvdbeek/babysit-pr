@@ -1372,15 +1372,41 @@ def agy_top_level(row):
     )
 
 
+def agy_last_conversations():
+    """agy's per-directory record of the conversation it last opened in each directory,
+    as {real path: conversation ID}."""
+    try:
+        recorded = json.loads((agy_app() / "cache" / "last_conversations.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(recorded, dict):
+        return {}
+    return {
+        os.path.realpath(cwd): session.lower()
+        for cwd, session in recorded.items()
+        if isinstance(cwd, str) and isinstance(session, str) and UUID.fullmatch(session.lower())
+    }
+
+
+def agy_places(row):
+    """The directories a summary row's conversation was opened in: its workspaces, or,
+    where agy's index leaves them empty, as it does for some conversations, the
+    directory agy's per-directory record names it for. That record keeps only the
+    newest conversation of each directory."""
+    workspaces = agy_workspaces(row["workspace_uris"])
+    if workspaces:
+        return workspaces
+    session = str(row["conversation_id"]).lower()
+    return [Path(cwd) for cwd, last in agy_last_conversations().items() if last == session]
+
+
 def agy_details(path):
     """Session ID, working directory and first prompt of an agy transcript, as the
-    viewer lists sessions: its workspace from agy's index, as the transcript names none.
-    A subagent's conversation is no session of its own."""
+    viewer lists sessions: its workspace from agy's state (``agy_places``), as the
+    transcript names none. A subagent's conversation is no session of its own."""
     session = agy_transcript_session(path)
     rows = agy_conversations(session) if session else []
-    workspaces = (
-        agy_workspaces(rows[0]["workspace_uris"]) if rows and agy_top_level(rows[0]) else []
-    )
+    workspaces = agy_places(rows[0]) if rows and agy_top_level(rows[0]) else []
     if not workspaces:
         return None
     title = None
@@ -1398,8 +1424,7 @@ def agy_conversations_in(cwd):
     return [
         row["conversation_id"]
         for row in agy_conversations()
-        if agy_top_level(row)
-        and any(os.path.realpath(p) == root for p in agy_workspaces(row["workspace_uris"]))
+        if agy_top_level(row) and any(os.path.realpath(p) == root for p in agy_places(row))
     ]
 
 
@@ -1421,7 +1446,7 @@ def agy_session_info(session, cwd):
     root = os.path.realpath(cwd)
     if not any(
         os.path.realpath(p) == root or os.path.realpath(p).startswith(root.rstrip("/") + "/")
-        for p in agy_workspaces(rows[0]["workspace_uris"])
+        for p in agy_places(rows[0])
     ):
         raise ValueError("Antigravity conversation workspace does not match the worktree")
     return {
@@ -1487,17 +1512,8 @@ def agy_latest_session(cwd):
     it, so a pane's conversation is agy's own per-directory record of its newest one,
     and only while an agy process has that conversation open (``agy_running``).
     """
-    try:
-        recorded = json.loads((agy_app() / "cache" / "last_conversations.json").read_text())
-    except (OSError, ValueError):
-        return None
-    if not isinstance(recorded, dict):
-        return None
-    found = recorded.get(os.path.realpath(cwd)) or recorded.get(cwd)
-    if not isinstance(found, str):
-        return None
-    found = found.lower()
-    return found if UUID.fullmatch(found) and agy_running(found) else None
+    found = agy_last_conversations().get(os.path.realpath(cwd))
+    return found if found and agy_running(found) else None
 
 
 def records(lines):
