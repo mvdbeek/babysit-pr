@@ -9,6 +9,7 @@ import contextlib
 import fcntl
 import json
 import os
+import shlex
 import sqlite3
 import subprocess
 import types
@@ -220,7 +221,8 @@ def test_a_review_asks_the_workers_agy_for_its_models_and_never_its_sign_in(work
 
 
 def test_a_worker_resume_types_agy_into_its_own_sandbox(worker, monkeypatch):
-    monkeypatch.setenv("BABYSIT_AGY_TRUST", "1")
+    settings = worker.app / "settings.json"
+    settings.write_text(json.dumps({"trustedWorkspaces": ["/elsewhere"], "theme": "dark"}))
     found = ask(
         worker,
         "resume",
@@ -232,21 +234,9 @@ def test_a_worker_resume_types_agy_into_its_own_sandbox(worker, monkeypatch):
         sandbox="bwrap",
     )
     assert found["agy_home"] == str(worker.home / ".gemini")
-    # The checkout is trusted, so agy's folder question cannot hold up the resume.
-    settings = worker.app / "settings.json"
-    settings.write_text(json.dumps({"trustedWorkspaces": ["/elsewhere"], "theme": "dark"}))
-    ask(
-        worker,
-        "resume",
-        root=worker.checkout,
-        cwd=worker.checkout,
-        agent="agy",
-        account=None,
-        babysit_root="~/babysit",
-        sandbox="bwrap",
-    )
+    # agy's own settings are left alone: the line trusts the directory it resumes in.
     assert json.loads(settings.read_text()) == {
-        "trustedWorkspaces": ["/elsewhere", worker.checkout],
+        "trustedWorkspaces": ["/elsewhere"],
         "theme": "dark",
     }
     machine = types.SimpleNamespace(os="linux", labels=(), babysit_root="~/babysit")
@@ -267,6 +257,9 @@ def test_a_worker_resume_types_agy_into_its_own_sandbox(worker, monkeypatch):
     )
     assert f"--agy-home={worker.home / '.gemini'}" in line
     assert f"--conversation {SID}" in line
+    words = shlex.split(line)
+    trusted = json.loads(words[words.index("--settings") + 1])["trustedWorkspaces"]
+    assert trusted == [found["cwd"]] == [worker.checkout]
 
 
 def test_agys_sign_in_is_never_read(worker, monkeypatch):

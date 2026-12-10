@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import stat
@@ -178,7 +179,6 @@ def test_agent_args_are_repeatable_words_after_the_agent(tmp_path):
 
 def test_agy_launch_line_takes_its_prompt_as_an_option(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.delenv("BABYSIT_AGY_TRUST")
     assert wt.parse_args("wt", ["--agy", "base", "branch"]).agent == "agy"
     assert wt.parse_args("wti", ["--agy", "12"]).agent == "agy"
 
@@ -193,12 +193,39 @@ def test_agy_launch_line_takes_its_prompt_as_an_option(tmp_path, monkeypatch):
         "command agy --dangerously-skip-permissions --model gemini-4-neon-high --effort high"
         ' --add-dir /o -i "$(cat /tmp/prompt)"'
     )
-    # The checkout is trusted in agy's own settings, so no question stalls the launch.
-    checkout = tmp_path / "checkout"
-    checkout.mkdir()
-    wt.agent_command("agy", "", "", "", stage, backend="none", directory=str(checkout))
-    settings = json.loads((tmp_path / ".gemini/antigravity-cli/settings.json").read_text())
-    assert settings == {"trustedWorkspaces": [str(checkout.resolve())]}
+
+
+def test_agy_is_told_to_trust_where_it_starts_on_its_command_line(tmp_path, monkeypatch):
+    """agy asks whether to trust an untrusted folder before anything else, and the
+    conversation it opens meanwhile names no workspace, so nothing lists it. The trust
+    rides on the line, which no sandbox or machine stands in the way of."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real)
+    also = wt.AlsoCheckout("/clone", str(tmp_path / "other"), "/c")
+    line = wt.agent_command(
+        "agy",
+        "go",
+        "",
+        "",
+        lambda _: "/p",
+        backend="none",
+        directory=str(tmp_path / "link"),
+        also=[also],
+    )
+    words = shlex.split(line.split(" -i ")[0])
+    settings = json.loads(words[words.index("--settings") + 1])
+    # As agy sees its directory, resolved.
+    assert settings == {"trustedWorkspaces": [str(real), str(tmp_path / "other")]}
+    # agy's own settings are left alone.
+    assert not (tmp_path / ".gemini").exists()
+    # A resume names where it starts there, and Claude and Codex get no such option.
+    line = wt.agent_command("agy", "", "", "", backend="none", trusted=["/w/x"])
+    assert line.endswith(""" --settings '{"trustedWorkspaces":["/w/x"]}'""")
+    assert "--settings" not in wt.agent_command(
+        "codex", "", "", "", backend="none", directory=str(real)
+    )
 
 
 def test_agy_options_are_checked_and_go_to_workers():
@@ -482,6 +509,55 @@ def test_permission_mode_auto_runs_safe_without_the_bypass(monkeypatch, tmp_path
         wt.agent_command("codex", permission_mode="auto")
     with pytest.raises(ValueError, match="only applies inside the sandbox"):
         wt.agent_command("claude", unsandboxed=True, permission_mode="auto")
+
+
+def test_agy_on_macos_calls_safe_with_its_bypass_and_its_configuration():
+    # No agy() shell function is assumed: a bare `agy` would run outside Safehouse and
+    # stop at every permission question.
+    also = [wt.AlsoCheckout("/src/a", "/wt/a", "/src/a/.git")]
+    line = wt.agent_command(
+        "agy",
+        "go",
+        "",
+        "",
+        lambda text: "/tmp/p" if text == "go" else "/tmp/g",
+        docker=True,
+        also=also,
+        trusted=["/wt/x"],
+        backend="safehouse",
+    )
+    assert line == (
+        'SAFEHOUSE_ADD_DIRS=${SAFEHOUSE_ADD_DIRS:+$SAFEHOUSE_ADD_DIRS:}"$HOME"/.gemini:$(cat /tmp/g) '
+        "SAFE_ENABLE=docker safe agy --dangerously-skip-permissions --add-dir /wt/a "
+        """--settings '{"trustedWorkspaces":["/wt/x"]}' -i "$(cat /tmp/p)\""""
+    )
+    # ~/.gemini is typed, never staged: a resume stages its prompt for every call.
+    assert wt.agent_command("agy", "", "", "", lambda _: "/tmp/p", backend="safehouse") == (
+        'SAFEHOUSE_ADD_DIRS=${SAFEHOUSE_ADD_DIRS:+$SAFEHOUSE_ADD_DIRS:}"$HOME"/.gemini '
+        "safe agy --dangerously-skip-permissions"
+    )
+
+
+def test_a_restart_reuses_its_agents_safehouse_invocation():
+    launcher = ["/u/.local/bin/safehouse", "--enable=docker", "--", "agy"]
+    assert wt.agent_command(
+        "agy",
+        "go on",
+        stage=lambda _: "/tmp/p",
+        extra=["--dangerously-skip-permissions", "--conversation", "c"],
+        trusted=["/wt/x"],
+        invocation=launcher,
+    ) == (
+        "/u/.local/bin/safehouse --enable=docker -- agy --dangerously-skip-permissions"
+        """ --conversation c --settings '{"trustedWorkspaces":["/wt/x"]}' -i "$(cat /tmp/p)\""""
+    )
+    launcher[-1] = "claude"
+    assert (
+        wt.agent_command(
+            "claude", "go on", stage=lambda _: "/tmp/p", extra=["-r", "s"], invocation=launcher
+        )
+        == '/u/.local/bin/safehouse --enable=docker -- claude -r s -- "$(cat /tmp/p)"'
+    )
 
 
 def test_permission_mode_auto_on_linux_replaces_the_bypass_flag(monkeypatch):

@@ -6,8 +6,10 @@ starts, so supporting another harness only takes its launch argv. Backends:
 
 - ``safehouse`` (macOS): Agent Safehouse. Headless repairs use the verified
   ``claude_safehouse.zsh`` launcher. Typed launches rely on the user's interactive
-  ``safe``/``claude()``/``codex()``/``agy()`` shell functions, which read ``SAFE_ENABLE``,
-  ``SAFEHOUSE_ADD_DIRS`` and ``SAFEHOUSE_ENV_PASS``; babysit only sets those.
+  ``safe``/``claude()``/``codex()`` shell functions, which read ``SAFE_ENABLE``,
+  ``SAFEHOUSE_ADD_DIRS`` and ``SAFEHOUSE_ENV_PASS``; babysit only sets those. agy has no
+  such function to rely on: its line calls ``safe`` itself, with agy's flag and
+  ``~/.gemini`` granted.
 - ``bwrap`` (Linux): ``babysit-bwrap``, a bubblewrap wrapper taking Safehouse's flags.
   It discovers no grants itself: babysit passes the worktree, its git directory and the
   agent's configuration directory explicitly.
@@ -255,16 +257,22 @@ def typed_line(
     dirs = list(dict.fromkeys(grants.add_dirs))
     if name == "safehouse":
         # The shell's agent function adds the permission flag and runs Safehouse through
-        # `safe`; another mode calls `safe` itself, so the flag is not added as well.
+        # `safe`; another mode calls `safe` itself, so the flag is not added as well. No
+        # agy() function is assumed: agy's line always calls `safe`, with its flag.
+        agy = Path(words[0]).name == "agy"
         command = shlex.join(words)
-        if permission_mode:
+        if permission_mode or agy:
             command = "safe " + shlex.join([words[0], *permissions, *words[1:]])
         if "docker" in grants.features:
             command = f"SAFE_ENABLE=docker {command}"
+        # Each extends the list safe.env exports. agy's configuration is typed, for the
+        # shell of the machine it runs on to expand, as agy finds it through $HOME; a
+        # caller may stage its prompt for every `stage` call.
+        listed = ['"$HOME"/.gemini'] if agy else []
         if dirs:
-            # Extends the list safe.env exports.
-            listed = shlex.quote(stage(":".join(dirs)))
-            command = f"SAFEHOUSE_ADD_DIRS=${{SAFEHOUSE_ADD_DIRS:+$SAFEHOUSE_ADD_DIRS:}}$(cat {listed}) {command}"
+            listed.append(f"$(cat {shlex.quote(stage(':'.join(dirs)))})")
+        if listed:
+            command = f"SAFEHOUSE_ADD_DIRS=${{SAFEHOUSE_ADD_DIRS:+$SAFEHOUSE_ADD_DIRS:}}{':'.join(listed)} {command}"
         return typed(command)
     options = flags(grants._replace(add_dirs=()), name)
     if confined is None:

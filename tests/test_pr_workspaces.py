@@ -1225,7 +1225,13 @@ def test_agy_task_starts_with_a_model_agy_itself_lists(local, monkeypatch):
     assert op["status"] == "complete", op["log"]
     started = json.loads(local[3].read_text())["agents"][-1]
     assert started["agent"] == "agy"
-    assert started["argv"][:2] == ["--model", "fixture-agy-high"]
+    # Through `safe`, which no agy() shell function stands in for, without asking.
+    assert started["argv"][:3] == [
+        "--dangerously-skip-permissions",
+        "--model",
+        "fixture-agy-high",
+    ]
+    assert started["safehouse_add_dirs"].endswith("/.gemini")
     assert started["argv"][-2] == "-i" and started["task"].startswith("Fix")
 
 

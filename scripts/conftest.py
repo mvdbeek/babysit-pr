@@ -39,9 +39,8 @@ def herdr_terminals(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_agy_side_effects(monkeypatch):
-    """Launches never mark folders trusted in a real agy configuration, and the model
-    picker never asks a real `agy` for its models; the agy tests turn each back on."""
-    monkeypatch.setenv("BABYSIT_AGY_TRUST", "0")
+    """The model picker never asks a real `agy` for its models; the agy tests turn it
+    back on."""
     monkeypatch.setattr(workspace_agents, "_agy", {})
     monkeypatch.setattr(workspace_agents, "_refresh_agy", lambda home: None)
 

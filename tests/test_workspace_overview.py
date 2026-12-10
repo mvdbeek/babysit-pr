@@ -4,6 +4,7 @@ import http.client
 import json
 import os
 import re
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -3020,7 +3021,12 @@ def test_an_agy_conversation_resumes_by_its_id(exited, tmp_path, monkeypatch):
     value = agent_messages.send({"workspace": "w1", "resume": sid, "text": "go on"}, home)
     assert value["resumed"] == sid
     line = read(state)["runs"][0][1]
-    assert line.startswith("agy ") and f"--conversation {sid}" in line
+    assert " safe agy --dangerously-skip-permissions " in line
+    assert f"--conversation {sid}" in line
+    # agy resumes where its conversation was recorded, trusted for it there.
+    words = shlex.split(line.split(" -i ")[0].split(" safe ", 1)[1])
+    trusted = json.loads(words[words.index("--settings") + 1])["trustedWorkspaces"]
+    assert trusted == [str(checkout.resolve())]
 
 
 def test_a_session_open_elsewhere_gets_the_message_there(exited):

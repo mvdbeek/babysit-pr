@@ -2677,11 +2677,11 @@ def launch(
             features=tuple(settings.get("features") or ()),
             worktree=worktree,
             sandbox_config_dir=chosen.get("claude_config_dir"),
+            # agy starts where the line cds to.
+            trusted=[os.path.realpath(cwd)] if cwd else None,
+            # Its original permission flags are in options; nothing adds them again.
+            invocation=launcher,
         )
-        if launcher:
-            # Direct Safehouse invocation already contains the executable. Its original
-            # permission flags are in options; shell wrappers must not add them again.
-            command = shlex.join(launcher) + command[len(chosen["agent"]) :]
         if chosen["agent"] == "claude" and chosen.get("claude_config_dir"):
             command = claude_accounts.shell_command(
                 command,

@@ -333,6 +333,12 @@ if drop[0] == target and drop[1] in subprocess.run(['/bin/sh','-c',command.repla
 sys.exit(subprocess.call(['/bin/sh','-c',command],cwd=home,env=env))
 """
 
+# The user's `safe` shell function on macOS, which agy's line calls itself: Safehouse
+# runs the agent with the words it is given.
+SAFE = """import os,sys
+os.execvp(sys.argv[1], sys.argv[1:])
+"""
+
 FAKES = {
     "gh": GH,
     "herdr": HERDR,
@@ -343,6 +349,7 @@ FAKES = {
     "codex": AGENT,
     "claude": AGENT,
     "agy": AGENT,
+    "safe": SAFE,
 }
 
 
@@ -422,9 +429,8 @@ def own_sandbox_cache(monkeypatch, tmp_path_factory):
 
 @pytest.fixture(autouse=True)
 def no_agy_side_effects(monkeypatch):
-    """Launches never mark folders trusted in a real agy configuration, and the model
-    picker never asks a real `agy` for its models; the agy tests turn each back on."""
-    monkeypatch.setenv("BABYSIT_AGY_TRUST", "0")
+    """The model picker never asks a real `agy` for its models; the agy tests turn it
+    back on."""
     monkeypatch.setattr(workspace_agents, "_agy", {})
     monkeypatch.setattr(workspace_agents, "_refresh_agy", lambda home: None)
 

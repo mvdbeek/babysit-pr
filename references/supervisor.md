@@ -138,11 +138,17 @@ an exit. agy is always asked to leave with a typed `/exit`, and Enter follows on
 once its composer holds exactly that, as for a Claude on a worker; on herdr-core it is
 submitted whole. agy exits on `/exit` at once, even with tasks running.
 
-`wt --agy` starts `agy --dangerously-skip-permissions [--model M] [--effort E] -i
-"$(cat BRIEF)"` in the sandbox, after adding the checkout to agy's
-`trustedWorkspaces` so its folder trust question cannot stall an unattended launch.
-On macOS the line is typed as `agy …` for an `agy()` shell function to run in
-Safehouse, as `claude()` and `codex()` do; define one there.
+`wt --agy` starts `agy --dangerously-skip-permissions [--model M] [--effort E]
+--settings '{"trustedWorkspaces":[CHECKOUT]}' -i "$(cat BRIEF)"` in the sandbox.
+agy asks whether to trust an untrusted folder before it reads the brief, and the
+conversation it opens meanwhile records no workspace, so the transcript viewer cannot
+list it. The trust goes on the line rather than into agy's `settings.json`: agy applies
+`--settings` to that session only, and it holds where the settings file cannot be
+written (a `wt` inside Safehouse, a worker's line built on the controller). agy trusts
+exactly the listed directory, not one below it, so resumes and restarts name the
+directory they start agy in. On macOS the line calls `safe agy …` itself, with
+`"$HOME"/.gemini` added to `SAFEHOUSE_ADD_DIRS`, rather than assuming an `agy()` shell
+function like `claude()` and `codex()`.
 
 agy writes each conversation's steps, one JSON object per step as it finishes, to
 `brain/<id>/.system_generated/logs/transcript_full.jsonl`; babysit only reads that

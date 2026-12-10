@@ -271,16 +271,30 @@ def test_agy_output_is_visible_and_raw_stream_is_logged(capsys):
     assert shown == ["Fixing", "[run] tox", '{"status": "waiting"}', "not json"]
 
 
-def test_agy_trust_adds_the_checkout_once_and_keeps_other_settings(tmp_path, monkeypatch):
-    monkeypatch.delenv("BABYSIT_AGY_TRUST")
-    settings = tmp_path / "settings.json"
-    settings.write_text(json.dumps({"theme": "dark", "trustedWorkspaces": ["/old"]}))
-    agy_cli.trust(str(tmp_path), settings)
-    agy_cli.trust(str(tmp_path), settings)
-    assert json.loads(settings.read_text()) == {
-        "theme": "dark",
-        "trustedWorkspaces": ["/old", str(tmp_path.resolve())],
-    }
-    settings.write_text("{not json")
-    agy_cli.trust(str(tmp_path), settings)
-    assert settings.read_text() == "{not json"  # never rewritten when unreadable
+def test_agy_trusting_adds_a_settings_option_or_joins_the_one_given():
+    trusted = ["/w/a", "/w/b", "/w/a"]
+    assert agy_cli.trusting(["--model", "m"], trusted) == [
+        "--model",
+        "m",
+        "--settings",
+        '{"trustedWorkspaces":["/w/a","/w/b"]}',
+    ]
+    assert agy_cli.trusting(["--model", "m"], []) == ["--model", "m"]
+    # A restart keeps its agent's own --settings: the directories join that one.
+    given = ["--settings", '{"theme":"dark","trustedWorkspaces":["/w/b"]}', "--conversation", "c"]
+    assert agy_cli.trusting(given, trusted) == [
+        "--settings",
+        '{"theme":"dark","trustedWorkspaces":["/w/b","/w/a"]}',
+        "--conversation",
+        "c",
+    ]
+    assert agy_cli.trusting(['--settings={"theme":"dark"}'], ["/w/a"]) == [
+        '--settings={"theme":"dark","trustedWorkspaces":["/w/a"]}'
+    ]
+    # agy reads one --settings: a file of them stays the one it reads.
+    for kept in (
+        ["--settings", "/s.json"],
+        ["--settings"],
+        ["--settings", '{"trustedWorkspaces":1}'],
+    ):
+        assert agy_cli.trusting(kept, ["/w/a"]) == kept
