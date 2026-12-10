@@ -2524,46 +2524,6 @@ def _host_common_dir(checkout):
     return common
 
 
-MAX_AGY_SETTINGS = 1024 * 1024
-
-
-def agy_trust(directory):
-    """Add ``directory`` to agy's ``trustedWorkspaces``, so its folder trust question
-    cannot hold up a resume nobody is watching; ``BABYSIT_AGY_TRUST=0`` turns it off.
-
-    As for Claude's config, settings that are missing, unreadable, too large or a link
-    are left alone: a sandboxed agy can write its ``~/.gemini``, and a link it planted
-    would have another file of this user rewritten.
-    """
-    if os.environ.get("BABYSIT_AGY_TRUST") == "0":
-        return
-    path = Path(os.path.realpath(agy_app())) / "settings.json"
-    temporary = None
-    try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(descriptor, "rb") as stream:
-            found = os.fstat(descriptor)
-            if not stat.S_ISREG(found.st_mode) or found.st_size > MAX_AGY_SETTINGS:
-                return
-            data = stream.read(MAX_AGY_SETTINGS + 1)
-            if len(data) > MAX_AGY_SETTINGS:
-                return
-            value = json.loads(data)
-        trusted = value.get("trustedWorkspaces", [])
-        if not isinstance(trusted, list) or directory in trusted:
-            return
-        value["trustedWorkspaces"] = [*trusted, directory]
-        descriptor, temporary = tempfile.mkstemp(prefix=".settings.", dir=path.parent)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            os.fchmod(stream.fileno(), 0o600)
-            stream.write(json.dumps(value, indent=2) + "\n")
-        os.replace(temporary, path)
-    except (OSError, ValueError, AttributeError, TypeError):
-        if temporary:
-            with contextlib.suppress(OSError):
-                os.unlink(temporary)
-
-
 def _host_trust(config, directory):
     """Accept Claude's folder trust dialog for ``directory``, as claude_accounts.trust does.
 
@@ -3622,7 +3582,8 @@ def _host_resume(root, cwd, agent, account, babysit_root, sandbox):
     reports for a launch: the checkout's common dir, the agent's configuration (Claude's
     home, and the ``CLAUDE_CONFIG_DIR`` to type, literal, for ``account``), Codex's home
     and babysit-bwrap here. Claude is trusted for the checkout in the config its sandbox
-    reads, as launches trust it, so the resume never stops at the trust dialog.
+    reads, as launches trust it, so the resume never stops at the trust dialog; agy is
+    told so on its command line (``agy_cli.trusting``).
     """
     _arg_paths([root, cwd])
     _arg_paths([babysit_root], home=True)
@@ -3638,8 +3599,6 @@ def _host_resume(root, cwd, agent, account, babysit_root, sandbox):
     claude_home, claude_env, config = _host_claude(agent, account, sandbox)
     if config is not None:
         _host_trust(config, path)
-    if agent == "agy":
-        agy_trust(path)
     home = os.path.realpath(os.path.expanduser("~"))
     launcher = os.path.join(
         os.path.realpath(os.path.expanduser(babysit_root)), "scripts", "babysit-bwrap"

@@ -41,7 +41,7 @@ Status words in the matrices:
 | Headless repair                                          | `--print --resume <id> --output-format stream-json` | `exec … --output-schema … resume <id> -`     | `--print= --conversation <id> --input-format stream-json --output-format stream-json --json-schema …` |
 | Model list for pickers                                   | built in                                            | built in                                     | `agy models` (`id<TAB>label`, cached hourly)                                                          |
 | State it may write in the sandbox                        | `$CLAUDE_CONFIG_DIR`                                | `$CODEX_HOME`                                | `~/.gemini` (sign-in never read by babysit)                                                           |
-| Folder trust prompt pre-answered                         | `.claude.json` trust                                | n/a                                          | `trustedWorkspaces` in `antigravity-cli/settings.json`                                                |
+| Folder trust prompt pre-answered                         | `.claude.json` trust                                | n/a                                          | `--settings '{"trustedWorkspaces":[<start dir>]}'` on each line (never saved)                         |
 | Runs on workers                                          | yes                                                 | yes                                          | yes, signed in there                                                                                  |
 
 ### 1.2 Session identity: which conversation does a pane run?

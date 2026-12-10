@@ -10,9 +10,8 @@ there are no Antigravity accounts to switch between.
 """
 
 import json
-import os
 import subprocess
-import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 
 import remote_probe
@@ -20,6 +19,8 @@ import remote_probe
 # The flag the TUI and print mode take to run without asking; babysit's sandbox is
 # the boundary instead, as for Claude and Codex.
 SKIP_PERMISSIONS = "--dangerously-skip-permissions"
+# Settings for one session, never saved: a JSON object of settings.json keys, or a file.
+SETTINGS = "--settings"
 # Reasoning efforts ``agy --effort`` takes.
 EFFORTS = frozenset({"none", "low", "medium", "high", "xhigh", "max"})
 LABEL = "Antigravity"
@@ -112,41 +113,42 @@ def with_sessions(result, machine=None, home=None):
     return fill_sessions(result, latest)
 
 
-def trust(directory: str, settings: Path | None = None) -> None:
-    """Add ``directory`` to agy's ``trustedWorkspaces``, so its folder trust question
-    cannot hold up a launch nobody is watching. Other settings are kept as they are.
-    ``BABYSIT_AGY_TRUST=0`` turns it off, as ``BABYSIT_CLAUDE_TRUST`` does for Claude."""
-    if os.environ.get("BABYSIT_AGY_TRUST") == "0":
-        return
-    settings = settings or app_dir() / "settings.json"
-    directory = os.path.realpath(directory)
-    try:
-        value = json.loads(settings.read_text())
-    except FileNotFoundError:
-        value = {}
-    except (OSError, ValueError):
-        return  # Never rewrite a settings file that cannot be read back whole.
-    if not isinstance(value, dict):
-        return
-    trusted = value.get("trustedWorkspaces")
-    if trusted is None:
-        trusted = []
-    if not isinstance(trusted, list):
-        return
-    if directory in trusted:
-        return
-    value["trustedWorkspaces"] = [*trusted, directory]
-    settings.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix=".settings.", dir=settings.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(value, stream, indent=2)
-            stream.write("\n")
-        os.chmod(temporary, 0o600)
-        os.replace(temporary, settings)
-    except BaseException:
-        Path(temporary).unlink(missing_ok=True)
-        raise
+def trusting(options: Sequence[str], directories: Sequence[str]) -> list[str]:
+    """agy ``options`` that also trust ``directories``, so its folder trust question
+    cannot hold up a launch nobody is watching.
+
+    agy trusts exactly the directories its settings' ``trustedWorkspaces`` lists, not
+    one below them, and asks before anything else otherwise: a conversation it opens
+    meanwhile names no workspace, and stays unlisted. The trust goes in ``--settings``,
+    which agy applies to this session only and never saves, so it holds wherever the
+    line runs: on a worker, or typed by a ``wt`` in a sandbox that cannot write agy's
+    settings. ``directories`` are named as that machine names them. A ``--settings``
+    object already among ``options`` (a restart keeps its agent's) takes them into its
+    own list; one that names a file is left alone, as agy reads a single ``--settings``.
+    """
+    wanted = list(dict.fromkeys(d for d in directories if d))
+    if not wanted:
+        return list(options)
+    options = list(options)
+    for at, word in enumerate(options):
+        name, joined, value = word.partition("=")
+        if name != SETTINGS:
+            continue
+        place = at if joined else at + 1
+        if place >= len(options):
+            return options
+        try:
+            value = json.loads(value if joined else options[place])
+        except ValueError:
+            return options  # A file of settings.
+        trusted = value.get("trustedWorkspaces", []) if isinstance(value, dict) else None
+        if not isinstance(trusted, list):
+            return options
+        value["trustedWorkspaces"] = [*trusted, *(d for d in wanted if d not in trusted)]
+        merged = json.dumps(value, separators=(",", ":"))
+        options[place] = f"{SETTINGS}={merged}" if joined else merged
+        return options
+    return [*options, SETTINGS, json.dumps({"trustedWorkspaces": wanted}, separators=(",", ":"))]
 
 
 def command_for(job, schema, launcher):

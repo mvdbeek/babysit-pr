@@ -750,6 +750,8 @@ def agent_command(
     confined: Sequence[str] | None = None,
     permission_mode: str | None = None,
     grant_dirs: Sequence[str] = (),
+    trusted: Sequence[str] | None = None,
+    invocation: Sequence[str] | None = None,
 ) -> str:
     """The shell line that starts the agent, optionally with an initial prompt.
 
@@ -791,7 +793,14 @@ def agent_command(
     ``directory`` is the checkout the line will be typed in. Claude is told to trust it,
     in the configuration that Claude reads, so its folder trust dialog cannot hold up a
     launch nobody is watching. Without a selected account, that is the one this process
-    inherited.
+    inherited. agy is told on its command line (``agy_cli.trusting``) to trust
+    ``trusted``: the directories it starts in and is given, as the machine it runs on
+    names them. They default to ``directory`` (else ``worktree``) and the ``--with``
+    checkouts, resolved here.
+
+    ``invocation`` is a running agent's own Safehouse argv, ending with its executable,
+    which a restart reuses (``agent_docker.launcher``) instead of a sandbox line: it
+    holds the grants, and ``extra`` the agent's original permission flags.
 
     ``worktree`` is the checkout the agent may write under babysit-bwrap on Linux, which
     is given it explicitly; it defaults to ``directory``. ``sandbox_config_dir`` is the
@@ -821,20 +830,32 @@ def agent_command(
     grants += grant_dirs
     added = [word for checkout in also for word in ("--add-dir", checkout.path)]
     extra = [*added, *extra]
-    command = sandbox.typed_line(
-        agent_words(agent, model, effort, extra),
-        sandbox.Grants(
-            add_dirs=tuple(grants), features=(("docker",) if docker else ()) + tuple(features)
-        ),
-        stage,
-        UNSANDBOXED_FLAGS[agent],
-        "none" if unsandboxed else backend,
-        worktree or directory,
-        sandbox_config_dir or claude_config_dir,
-        launcher,
-        confined,
-        permission_mode,
-    )
+    if agent == "agy":
+        if trusted is None:
+            start = directory or worktree
+            trusted = [
+                os.path.realpath(path)
+                for path in ([start] if start else []) + [checkout.path for checkout in also]
+            ]
+        extra = agy_cli.trusting(extra, trusted)
+    words = agent_words(agent, model, effort, extra)
+    if invocation:
+        command = sandbox.typed(shlex.join([*invocation, *words[1:]]))
+    else:
+        command = sandbox.typed_line(
+            words,
+            sandbox.Grants(
+                add_dirs=tuple(grants), features=(("docker",) if docker else ()) + tuple(features)
+            ),
+            stage,
+            UNSANDBOXED_FLAGS[agent],
+            "none" if unsandboxed else backend,
+            worktree or directory,
+            sandbox_config_dir or claude_config_dir,
+            launcher,
+            confined,
+            permission_mode,
+        )
     if prompt and agent == "agy":
         # agy takes its first interactive prompt as an option's value, not an argument.
         command = f'{command} -i "$(cat {shlex.quote(stage(prompt))})"'
@@ -855,8 +876,6 @@ def agent_command(
     sandbox.typed(command)  # The staged paths and account prefix as well.
     if directory and agent == "claude":
         claude_accounts.trust(claude_config_dir or claude_accounts.current_home(), directory)
-    elif directory and agent == "agy":
-        agy_cli.trust(directory)
     return command
 
 

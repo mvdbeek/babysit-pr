@@ -425,6 +425,8 @@ def remote_command(job, machine, found, staged, effort, extra=(), directories=()
         features=features,
         launcher=found["launcher"],
         confined=confined,
+        # Where the line starts agy there: a resume's recorded directory, else the checkout.
+        trusted=[found.get("cwd") or found["path"]],
     )
 
 
