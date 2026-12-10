@@ -21,7 +21,7 @@ import pytest
 import remote_probe
 import worker_api
 import worker_broker
-from test_agy_transcripts import CONVERSATION, SCHEMA, lines
+from test_agy_transcripts import CONVERSATION, SCHEMA, lines, name
 
 SID = "94894330-5f11-4612-bc86-602a3a454627"
 CHILD = "0b5a3c1e-7d2f-4e8a-9c6b-1f2e3d4c5b6a"
@@ -83,6 +83,19 @@ def test_a_workers_probe_lists_and_reads_its_agy_conversations(worker):
     assert marked == {"turn": "step-0", "marked": False}
     activity = ask(worker, "activity", sessions=[["agy", SID, worker.checkout]])
     assert activity == {SID: Path(listed["file"]).stat().st_mtime}
+
+
+def test_a_workers_probe_says_what_agy_calls_its_conversations(worker):
+    index = worker.app / "conversation_summaries.db"
+    # A bidi override in a worker's title cannot reorder what the dashboard shows.
+    name(index, SID, "Fix the \u202eflaky test", "Fix the \u202eflaky test")
+    # Untitled yet: its first prompt, first line only.
+    name(index, CHILD, "", "Run the tests\nthen push")
+    unknown = "11111111-2222-4333-8444-555555555555"
+    titles = ask(worker, "agy_titles", sessions=[SID, CHILD, unknown])
+    assert titles == {SID: "Fix the flaky test", CHILD: "Run the tests"}
+    with pytest.raises(ValueError):
+        ask(worker, "agy_titles", sessions=["../../etc"])
 
 
 def test_a_workers_watch_records_its_top_level_agy_conversation(worker):

@@ -21,6 +21,30 @@ SCHEMA = (
     " workspace_uris text NOT NULL, parent_conversation_id text NOT NULL DEFAULT '',"
     " nesting_depth integer NOT NULL DEFAULT 0, agent_name text NOT NULL DEFAULT '')"
 )
+
+
+def name(index, sid, title="", preview=""):
+    """agy's index naming conversation ``sid``: its generated title, and its preview, the
+    title once there is one and the first prompt until then."""
+    with sqlite3.connect(index) as db:
+        db.execute(SCHEMA)
+        have = {row[1] for row in db.execute("PRAGMA table_info(conversation_summaries)")}
+        for column in ("title", "preview"):
+            if column not in have:
+                db.execute(
+                    f"ALTER TABLE conversation_summaries ADD COLUMN {column} text NOT NULL DEFAULT ''"
+                )
+        db.execute(
+            "INSERT OR IGNORE INTO conversation_summaries (conversation_id, workspace_uris)"
+            " VALUES (?, '[]')",
+            (sid,),
+        )
+        db.execute(
+            "UPDATE conversation_summaries SET title = ?, preview = ? WHERE conversation_id = ?",
+            (title, preview, sid),
+        )
+
+
 STAMPS = "Created At: 2026-12-09T09:35:43+01:00\nCompleted At: 2026-12-09T09:35:52+01:00\n"
 
 

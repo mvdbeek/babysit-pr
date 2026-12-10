@@ -14,7 +14,7 @@
     unknown: ["Unknown", ""],
   };
   const ORIGINS = { watch: ["Watch", "blue"], cron: ["Cron", "blue"] };
-  const KINDS = { claude: "Claude", codex: "Codex" };
+  const KINDS = { claude: "Claude", codex: "Codex", agy: "Antigravity" };
   const WIDE = matchMedia("(min-width: 1000px)");
   let snapshot = null;
   let busy = false;
@@ -168,17 +168,22 @@
       head.append(origin);
     }
     const name = [agent.repo, agent.name].filter(Boolean);
-    const title = node(
-      "strong",
+    const shown =
       name.length === 2 && name[0] !== name[1]
         ? `${name[0]} · ${name[1]}`
-        : name[0] || agent.workspace,
-      "agents-name",
-    );
-    button.append(head, title);
-    if (agent.title) button.append(node("span", agent.title, "agents-title"));
-    const where = [agent.branch, agent.pane].filter(Boolean).join(" · ");
-    button.append(node("span", where, "agents-where pr-meta"));
+        : name[0] || agent.workspace;
+    // Each line is cut to the card's width; the whole of it shows on hover.
+    const line = (tag, text, className) => {
+      const element = node(tag, text, className);
+      element.title = text;
+      return element;
+    };
+    button.append(head, line("strong", shown, "agents-name"));
+    if (agent.title) button.append(line("span", agent.title, "agents-title"));
+    // A worktree is usually named after its branch: the branch is said once, in the name.
+    const branch = agent.branch && agent.branch !== agent.name ? agent.branch : null;
+    const where = [branch, agent.pane].filter(Boolean).join(" · ");
+    button.append(line("span", where, "agents-where pr-meta"));
     button.onclick = () => open(agent);
     item.append(button);
     for (const link of agent.links || []) {

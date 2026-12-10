@@ -114,6 +114,28 @@ def session_activity(home, machine, agents):
     return remote_probe.session_updates(wanted.values(), projects, codex, agy_cli.brain())
 
 
+def agy_titles(home, machine, agents):
+    """What agy calls each listed agy agent's conversation, by session ID.
+
+    agy sets no terminal title, so herdr's title for its pane is whatever the shell put
+    there, such as the command that started it; agy's own index names the conversation.
+    """
+    sessions = sorted(
+        {
+            agent["session"]
+            for agent in agents
+            if agent["agent"] == "agy"
+            and agent["session"]
+            and remote_probe.UUID.fullmatch(agent["session"])
+        }
+    )
+    if not sessions:
+        return {}
+    if machine:
+        return remote_probe.call(home, machine, "agy_titles", TIMEOUT, sessions=sessions)
+    return remote_probe.agy_titles(sessions)
+
+
 class Roster:
     """Cached agent listings per machine, joined with who started each agent.
 
@@ -220,7 +242,12 @@ class Roster:
         # answer puts no agent above those really active.
         asked = {agent["session"] for agent in agents}
         times = {s: min(when, now) for s, when in found.items() if s in asked}
-        return {**read, "activity_failed": False, "activity": times}
+        try:
+            titles = agy_titles(self.home, machine, agents)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            titles = entry.get("agy_titles", {})  # The titles last read, as with the times.
+        titles = {s: title for s, title in titles.items() if s in asked}
+        return {**read, "activity_failed": False, "activity": times, "agy_titles": titles}
 
     def note(self, key, entry, now, first):
         """Remember when each pane entered its status; panes gone are forgotten."""
@@ -304,9 +331,14 @@ class Roster:
         activity = entry.get("activity", {}).get(agent["session"]) or max(
             (when for when in fallback if when), default=None
         )
+        title = agent["title"]
+        if agent["agent"] == "agy":
+            # Never the shell's title for agy's pane: agy's name for its conversation.
+            title = entry.get("agy_titles", {}).get(agent["session"])
         return {
             **{k: v for k, v in agent.items() if k != "changes"},
             **origin,
+            "title": title,
             "id": f"{key}/{agent['pane']}" if key else agent["pane"],
             "machine": key,
             "machine_label": machine.label if machine else None,

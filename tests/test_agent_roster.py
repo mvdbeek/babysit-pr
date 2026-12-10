@@ -10,6 +10,7 @@ import uuid
 import agent_roster
 import dashboard
 import pytest
+from test_agy_transcripts import name
 from test_machine_loads import MINI, register
 from test_remote_viewer import short_tmp as short_tmp
 from test_workspace_overview import request
@@ -300,6 +301,41 @@ def test_an_agent_without_a_transcript_counts_from_its_checkout_or_its_last_chan
     now[0] = 2000.0
     value = {a["id"]: a for a in listing(roster)["agents"]}
     assert value["w1:p1"]["activity"] == 2000.0 and value["w2:p4"]["activity"] == 2000.0
+
+
+def test_an_agy_agent_is_titled_as_agy_names_its_conversation(tmp_path, herdr_state, short_tmp):
+    here, untitled, unknown, remote = SESSIONS
+    # agy sets no terminal title: herdr's is the shell's, the command that started it.
+    command = "SAFEHOUSE_ADD_DIRS=${SAFEHOUSE_ADD_DIRS:-} safehouse agy"
+    set_agents(
+        herdr_state,
+        [
+            agent("w1:p1", "idle", here, kind="agy", terminal_title_stripped=command),
+            agent("w1:p2", "working", untitled, kind="agy", terminal_title_stripped=command),
+            agent("w2:p4", "idle", unknown, kind="agy", terminal_title_stripped=command),
+            agent("w2:p5", "idle", "s-claude"),
+        ],
+    )
+    set_agents(
+        herdr_state,
+        [agent("w1:p1", "idle", remote, kind="agy", terminal_title_stripped=command)],
+        machine="Mac mini",
+    )
+    index = tmp_path / ".gemini" / "antigravity-cli" / "conversation_summaries.db"
+    index.parent.mkdir(parents=True)
+    name(index, here, "Fix the flaky test", "Fix the flaky test")
+    name(index, untitled, "", "Run the tests")
+    host = tmp_path / "hosts" / "mini" / ".gemini" / "antigravity-cli"
+    host.mkdir(parents=True)
+    name(host / "conversation_summaries.db", remote, "Review the worker PR")
+    value = {a["id"]: a["title"] for a in listing(agent_roster.Roster(tmp_path))["agents"]}
+    assert value == {
+        "w1:p1": "Fix the flaky test",
+        "w1:p2": "Run the tests",
+        "w2:p4": None,
+        "w2:p5": "claude in w2:p5",
+        "mini/w1:p1": "Review the worker PR",
+    }
 
 
 def test_a_failed_listing_keeps_the_last_agents_with_its_error(tmp_path, herdr_state, monkeypatch):
