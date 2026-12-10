@@ -280,7 +280,8 @@ repairs, and cron runs. Agents at work come first, the latest to start on top; e
 other agent follows by when it was last active, the most recent on top, whichever
 machine it runs on. Each row says what the agent is doing, how long it has been
 working or how long ago it was last active, which machine and checkout it runs in, its
-terminal title,
+terminal title (for agy, which sets none, agy's own title for the conversation, or its
+first prompt until it has one),
 the pull request or issue the Workspaces tab linked to that checkout, and **Watch** or
 **Cron** when babysit started it. You can filter by machine, state and who started the
 agent, and search by repository, branch or title. The tab's badge counts the running

@@ -1365,6 +1365,37 @@ def agy_conversations(session=None):
     return [dict(row) for row in rows]
 
 
+def agy_titles(sessions):
+    """What agy's index calls each conversation of ``sessions``, by ID: the title agy gives
+    it, or its first prompt until agy has given one. Conversations it names neither way
+    are left out, as is every session that is not a conversation ID."""
+    wanted = [session for session in sessions if UUID.fullmatch(session)]
+    index = agy_app() / "conversation_summaries.db"
+    if not wanted or not index.is_file():
+        return {}
+    marks = ",".join("?" * len(wanted))
+    try:
+        with contextlib.closing(
+            sqlite3.connect(f"{index.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
+        ) as db:
+            rows = db.execute(
+                "SELECT conversation_id, title, preview FROM conversation_summaries"
+                f" WHERE conversation_id IN ({marks})",
+                wanted,
+            ).fetchall()
+    except sqlite3.Error:
+        return {}
+    titles = {}
+    for session, title, preview in rows:
+        named = next(
+            (text.strip() for text in (title, preview) if isinstance(text, str) and text.strip()),
+            None,
+        )
+        if named:
+            titles[session] = named.splitlines()[0][:160]
+    return titles
+
+
 def agy_top_level(row):
     """Whether a summary row is a conversation of its own, not a subagent's."""
     return (
@@ -2372,6 +2403,17 @@ def _host_agy_sessions(cwds):
         raise ValueError("Expected a list of directories")
     _arg_paths(cwds)
     return {cwd: agy_latest_session(cwd) for cwd in cwds}
+
+
+def _host_agy_titles(sessions):
+    """What agy here calls each of its conversations ``sessions`` (``agy_titles``)."""
+    if not (
+        isinstance(sessions, list)
+        and len(sessions) <= MAX_ACTIVITY
+        and all(isinstance(session, str) and UUID.fullmatch(session) for session in sessions)
+    ):
+        raise ValueError("Expected a list of Antigravity conversation IDs")
+    return agy_titles(sessions)
 
 
 def _host_alive(pid, digest):
@@ -5907,6 +5949,7 @@ OPS: dict[str, Callable[..., Any]] = {
     "turn_state": _host_turn_state,
     "alive": _host_alive,
     "agy_sessions": _host_agy_sessions,
+    "agy_titles": _host_agy_titles,
     "cron_checkout": _host_cron_checkout,
     "version": _host_version,
     "placement_state": _host_placement_state,
@@ -6883,6 +6926,15 @@ def validate_agy_sessions(value):
     return value
 
 
+def validate_agy_titles(value):
+    """Check a worker's answer of what its agy calls each of its conversations."""
+    _expect(isinstance(value, dict) and len(value) <= MAX_ACTIVITY, "agy titles")
+    for session, title in value.items():
+        _expect(isinstance(session, str) and UUID.fullmatch(session), "id")
+        _expect(_text(title) and 0 < len(title) <= 160 and "\n" not in title, "title")
+    return {session: display_text(title) for session, title in value.items()}
+
+
 def validate_staged(value):
     """A file a worker staged for the controller to fetch."""
     _expect(isinstance(value, dict) and set(value) == {"name", "size", "sha256"}, "fields")
@@ -6959,6 +7011,7 @@ VALIDATORS = {
     "turn_state": validate_turn_state,
     "alive": validate_alive,
     "agy_sessions": validate_agy_sessions,
+    "agy_titles": validate_agy_titles,
     "cron_checkout": validate_cron_checkout,
     "version": validate_version,
     "placement_state": validate_placement_state,
