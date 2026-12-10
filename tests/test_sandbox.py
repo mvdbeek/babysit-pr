@@ -751,9 +751,14 @@ def test_wrapper_binds_one_agent_configuration_only(checkout):
     assert "configuration directory" in message and "does not exist" in message
 
 
+# agy reads its global rules from ~/.gemini and config, and its skills, plugins and the
+# rest from config (never ~/.gemini/skills).
 AGY_CODE = (
-    "GEMINI.md skills config/config.json config/mcp_config.json antigravity-cli/settings.json "
-    "antigravity-cli/builtin antigravity-cli/plugins"
+    "GEMINI.md AGENTS.md config/GEMINI.md config/AGENTS.md config/rules config/skills "
+    "config/plugins config/agents config/workflows config/global_workflows config/rules.json "
+    "config/skills.json config/plugins.json config/agents.json config/workflows.json "
+    "config/hooks.json config/config.json config/mcp_config.json antigravity-cli/settings.json "
+    "antigravity-cli/hooks.json antigravity-cli/builtin antigravity-cli/plugins"
 ).split()
 
 
@@ -801,6 +806,11 @@ def test_wrapper_creates_agy_placeholders_one_level_down(checkout, tmp_path):
     assert json.loads((gemini / "antigravity-cli" / "settings.json").read_text()) == {}
     assert (gemini / "config" / "mcp_config.json").is_file()
     assert (gemini / "antigravity-cli" / "plugins").is_dir()
+    # Global skills and rules: an agent cannot leave one for the next launch to load.
+    assert (gemini / "config" / "skills").is_dir()
+    assert (gemini / "config" / "rules").is_dir()
+    assert (gemini / "config" / "GEMINI.md").read_text() == ""
+    assert not (gemini / "skills").exists()
 
 
 def test_agy_confinement_and_headless_launcher(checkout, monkeypatch):

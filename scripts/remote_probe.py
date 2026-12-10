@@ -4744,14 +4744,14 @@ MAX_SKILL_NOTES = 32
 MAX_SKILL_ROOTS = 64
 SKILL_DIGEST = re.compile(r"[0-9a-f]{64}")
 # A skills folder by whose configuration reads it: ``claude`` (the default), ``codex``,
-# or ``claude:<account>``.
-SKILL_ROOT = re.compile(r"codex|claude(:[A-Za-z0-9][A-Za-z0-9_-]{0,63})?")
+# ``agy`` or ``claude:<account>``.
+SKILL_ROOT = re.compile(r"codex|agy|claude(:[A-Za-z0-9][A-Za-z0-9_-]{0,63})?")
 # The manifest of what the sync manages, and the bundles staged for it, live in the
 # state directory babysit-bwrap never lets an agent write. babysit-bwrap binds each
 # skills folder read-only and hides ``~/.claude/accounts`` from a default-account agent
 # under a tmpfs, but the folders are still not the sync's alone: on a Mac worker
-# Safehouse may grant ``~/.claude`` and ``~/.codex``, and an agent given Docker reaches
-# every file of the user. So nothing below them is followed.
+# Safehouse may grant ``~/.claude``, ``~/.codex`` and ``~/.gemini``, and an agent given
+# Docker reaches every file of the user. So nothing below them is followed.
 SKILL_STATE = "~/.local/state/babysit-pr"
 SKILL_BUNDLES = SKILL_STATE + "/skill-bundles"
 SKILL_MANIFEST = "skills.json"
@@ -4925,24 +4925,34 @@ def _codex_home():
     return os.path.realpath(os.environ.get("CODEX_HOME") or os.path.join(home, ".codex"))
 
 
+def _agy_home():
+    """agy's configuration, ``~/.gemini``: it follows ``$HOME`` alone (``agy_app``)."""
+    return os.path.realpath(os.path.join(os.path.expanduser("~"), ".gemini"))
+
+
 def _skill_roots(what="skills"):
     """The skills folders kept in sync here, as ``(key, shown, base, parts)``, and notes
     on the ones left alone (``what`` names what is left alone in them).
 
     Every Claude account's (``~/.claude/accounts/<name>/skills``), the default Claude
-    configuration's and Codex's (``$CODEX_HOME``, else ``~/.codex``). ``~/.claude`` and
-    Codex's home may be a dotfile manager's links, which only this user makes; nothing
-    below them is followed (see ``SKILL_STATE`` on who writes there).
+    configuration's, Codex's (``$CODEX_HOME``, else ``~/.codex``) and agy's
+    (``~/.gemini/config/skills``, where agy reads its global skills; ``config`` is made
+    with it, see ``_open_root``). ``~/.claude``, Codex's home and ``~/.gemini`` may be a
+    dotfile manager's links, which only this user makes; nothing below them is followed
+    (see ``SKILL_STATE`` on who writes there).
     """
     home = os.path.expanduser("~")
     claude = os.path.realpath(os.path.join(home, ".claude"))
     codex = _codex_home()
+    agy = _agy_home()
     roots: list[tuple[str, str, str, tuple[str, ...]]] = []
     notes: list[str] = []
     if os.path.isdir(claude):
         roots.append(("claude", os.path.join(claude, "skills"), claude, ()))
     if os.path.isdir(codex) and codex != claude:
         roots.append(("codex", os.path.join(codex, "skills"), codex, ()))
+    if os.path.isdir(agy) and agy not in {claude, codex}:
+        roots.append(("agy", os.path.join(agy, "config", "skills"), agy, ("config",)))
     accounts = os.path.join(claude, "accounts")
     if os.path.islink(accounts):
         notes.append(f"{accounts} is a symbolic link; its accounts' {what} are left alone")
@@ -4966,14 +4976,26 @@ def _skill_roots(what="skills"):
     return roots, notes
 
 
-def _open_skill_root(shown, base, parts, create, leaf="skills"):
+def _open_skill_root(shown, base, parts, create, leaf="skills", parents=False):
     """The folder ``base/parts/leaf`` (a skills folder by default), opened without
     following a link below ``base``; made private when missing and ``create``, else None
-    when missing."""
+    when missing. With ``parents``, a missing folder of ``parts`` is treated so too."""
     fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
     try:
         for part in parts:
-            following = os.open(part, NO_FOLLOW_DIR, dir_fd=fd)
+            if parents and create:
+                try:
+                    os.mkdir(part, 0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass
+                except OSError as exc:
+                    raise ValueError(f"Cannot create {shown}: {exc.strerror}") from None
+            try:
+                following = os.open(part, NO_FOLLOW_DIR, dir_fd=fd)
+            except FileNotFoundError:
+                if parents and not create:
+                    return None
+                raise
             os.close(fd)
             fd = following
         if create:
@@ -4999,6 +5021,22 @@ def _open_skill_root(shown, base, parts, create, leaf="skills"):
         os.close(root)
         raise ValueError(f"{shown} belongs to another user; left alone")
     return root
+
+
+def _open_root(key, shown, base, parts, create):
+    """Skills folder ``key`` of ``_skill_roots``, as ``_open_skill_root`` opens it. agy's
+    ``~/.gemini/config`` may not exist yet in a signed-in ``~/.gemini``, so it is made
+    (private) with the skills folder."""
+    return _open_skill_root(shown, base, parts, create, parents=key == "agy")
+
+
+def _root_creatable(key, shown, base):
+    """Whether the missing skills folder ``key`` could be made: its parent is writable,
+    or, for agy's, ``~/.gemini`` is when ``config`` is missing too."""
+    parent = os.path.dirname(shown)
+    if key == "agy" and not os.path.lexists(parent):
+        parent = base
+    return os.access(parent, os.W_OK)
 
 
 def _skill_exists(root, name):
@@ -5263,11 +5301,11 @@ def _host_skills_status():
         for key, shown, base, parts in roots:
             problems[key] = None
             try:
-                root = _open_skill_root(shown, base, parts, create=False)
+                root = _open_root(key, shown, base, parts, create=False)
             except ValueError as exc:
                 problems[key] = str(exc)
                 continue
-            if root is None and not os.access(os.path.dirname(shown), os.W_OK):
+            if root is None and not _root_creatable(key, shown, base):
                 problems[key] = f"Cannot create {shown}: Permission denied"
                 continue
             recorded = set(manifest["roots"].get(shown, []))
@@ -5349,7 +5387,7 @@ def _host_skills_install(path, sha256):
         try:
             for key, shown, base, parts in roots:
                 try:
-                    root = _open_skill_root(shown, base, parts, create=True)
+                    root = _open_root(key, shown, base, parts, create=True)
                 except ValueError as exc:
                     failures[key] = str(exc)
                     continue
@@ -5404,11 +5442,19 @@ def _host_skills_install(path, sha256):
 
 # The only files the sync writes, by their path below the home as a bundle names them:
 # the Claude instructions (written into the default configuration and every account),
-# Codex's, and helpers in ~/.local/bin, which babysit-bwrap puts on every sandbox's PATH.
-HOME_INSTRUCTIONS = {".claude/CLAUDE.md": "CLAUDE.md", ".codex/AGENTS.md": "AGENTS.md"}
+# Codex's, agy's global rules, and helpers in ~/.local/bin, which babysit-bwrap puts on
+# every sandbox's PATH.
+HOME_INSTRUCTIONS = {
+    ".claude/CLAUDE.md": "CLAUDE.md",
+    ".codex/AGENTS.md": "AGENTS.md",
+    ".gemini/GEMINI.md": "GEMINI.md",
+}
+# Each skills folder's agent instructions, by ``SKILL_ROOT`` key; Claude's are the rest.
+HOME_ROOT_ENTRY = {"codex": ".codex/AGENTS.md", "agy": ".gemini/GEMINI.md"}
 HOME_BIN = ".local/bin/"
 HOME_FILE = re.compile(
-    r"\.claude/CLAUDE\.md|\.codex/AGENTS\.md|\.local/bin/[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
+    r"\.claude/CLAUDE\.md|\.codex/AGENTS\.md|\.gemini/GEMINI\.md"
+    r"|\.local/bin/[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
 )
 MAX_HOME_FILES = 64
 # Helpers that would shadow a tool agents or babysit run, in any case.
@@ -5419,9 +5465,9 @@ RESERVED_HELPERS = frozenset(
 MAX_HOME_FILE_BYTES = 1024 * 1024
 MAX_HOME_BYTES = MAX_SKILL_BYTES
 # A file by whose configuration reads it: ``claude`` (the default), ``claude:<account>``,
-# ``codex``, or ``bin:<name>`` for a helper.
+# ``codex``, ``agy``, or ``bin:<name>`` for a helper.
 HOME_KEY = re.compile(
-    r"codex|claude(:[A-Za-z0-9][A-Za-z0-9_-]{0,63})?|bin:[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
+    r"codex|agy|claude(:[A-Za-z0-9][A-Za-z0-9_-]{0,63})?|bin:[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
 )
 MAX_HOME_KEYS = MAX_SKILL_ROOTS + MAX_HOME_FILES + 1
 HOME_MANIFEST = "home-files.json"
@@ -5437,8 +5483,8 @@ def home_file_refused(name):
     """Why the sync refuses the path ``name`` below the home; None for one it writes."""
     if not isinstance(name, str) or not HOME_FILE.fullmatch(name):
         return (
-            f"Refusing {str(name)[:100]!r}: only .claude/CLAUDE.md, .codex/AGENTS.md and "
-            ".local/bin/<name> are synced"
+            f"Refusing {str(name)[:100]!r}: only .claude/CLAUDE.md, .codex/AGENTS.md, "
+            ".gemini/GEMINI.md and .local/bin/<name> are synced"
         )
     if name.startswith(HOME_BIN) and name[len(HOME_BIN) :].casefold() in RESERVED_HELPERS:
         return f"Refusing {name!r}: the name is reserved, as the helper would shadow that tool"
@@ -5495,10 +5541,11 @@ def _home_destinations(names):
     by key, why an entry has nowhere to go; and notes on folders left alone.
 
     The Claude instructions go to the default configuration and every account the
-    skills sync keeps, Codex's to its home as that sync finds it, and a helper to
-    ``~/.local/bin``. ``~/.claude`` and Codex's home may be a dotfile manager's links, as
-    for skills; each folder is opened from its parent, so no link below them or below
-    the home is followed.
+    skills sync keeps, Codex's to its home as that sync finds it, agy's to
+    ``~/.gemini/GEMINI.md`` (its home, not the ``config`` folder its skills are in), and
+    a helper to ``~/.local/bin``. ``~/.claude``, Codex's home and ``~/.gemini`` may be a
+    dotfile manager's links, as for skills; each folder is opened from its parent, so no
+    link below them or below the home is followed.
     """
     destinations = []
     problems = {}
@@ -5506,17 +5553,20 @@ def _home_destinations(names):
     if set(HOME_INSTRUCTIONS) & set(names):
         roots, notes = _skill_roots("instructions")
         for key, shown, base, parts in roots:
-            entry = ".codex/AGENTS.md" if key == "codex" else ".claude/CLAUDE.md"
+            entry = HOME_ROOT_ENTRY.get(key, ".claude/CLAUDE.md")
             if entry not in names:
                 continue
-            if parts:
+            if parts and key != "agy":
                 opener = (base, parts[:-1], parts[-1])
+                folder = os.path.dirname(shown)
             else:
                 opener = (os.path.dirname(base), (), os.path.basename(base))
-            folder = os.path.dirname(shown)
+                folder = base
             destinations.append((key, entry, folder, opener, HOME_INSTRUCTIONS[entry]))
         if ".codex/AGENTS.md" in names and not any(key == "codex" for key, *_ in roots):
             problems["codex"] = f"{_codex_home()} is no folder; AGENTS.md is not installed"
+        if ".gemini/GEMINI.md" in names and not any(key == "agy" for key, *_ in roots):
+            problems["agy"] = f"{_agy_home()} is no folder; GEMINI.md is not installed"
         if ".claude/CLAUDE.md" not in names:
             notes = []  # About Claude's accounts only.
     home = os.path.realpath(os.path.expanduser("~"))

@@ -125,6 +125,8 @@ def test_a_worker_names_the_home_files_it_keeps_in_sync(tmp_path):
         ".claude/settings.json",
         ".claude/accounts/oss/CLAUDE.md",
         ".codex/agents.md",
+        ".gemini/AGENTS.md",
+        ".gemini/config/GEMINI.md",
         ".local/bin/../.ssh/authorized_keys",
         ".local/bin/.hidden",
         ".local/bin/a/b",
@@ -141,7 +143,8 @@ def test_a_home_file_outside_the_closed_set_is_refused_by_name(tmp_path, entry):
     with pytest.raises(ValueError) as refused:
         machines.load(tmp_path)
     assert str(refused.value).startswith(f"Invalid home_files entry {str(entry)[:80]!r}")
-    assert "only .claude/CLAUDE.md, .codex/AGENTS.md and .local/bin/<name>" in str(refused.value)
+    allowed = "only .claude/CLAUDE.md, .codex/AGENTS.md, .gemini/GEMINI.md and .local/bin/<name>"
+    assert allowed in str(refused.value)
 
 
 @pytest.mark.parametrize(
@@ -261,7 +264,7 @@ def test_a_chezmoi_that_fails_refuses_the_bundle(sources, chezmoi):  # noqa: F81
         ([file(".local/bin/./x")], "Home bundle: Refusing"),
         ([file(".local/bin/x\x1b[2J")], "Home bundle: Refusing"),
         ([file(".local/bin/.babysit-home-1")], "Home bundle: Refusing"),
-        ([file(".claude/settings.json")], "only .claude/CLAUDE.md, .codex/AGENTS.md and"),
+        ([file(".claude/settings.json")], "only .claude/CLAUDE.md, .codex/AGENTS.md, .gemini"),
         ([file(".claude/accounts/oss/CLAUDE.md")], "Home bundle: Refusing"),
         ([file(".bashrc")], "Home bundle: Refusing '.bashrc'"),
         ([file(".local/bin/GIT")], "Refusing '.local/bin/GIT': the name is reserved"),
@@ -342,6 +345,24 @@ def test_codex_home_is_where_agents_md_goes(sources, worker_home, monkeypatch): 
     monkeypatch.setenv("CODEX_HOME", str(worker_home / "nowhere"))
     answer = install(worker_home, data)
     assert answer["files"]["codex"].endswith("nowhere is no folder; AGENTS.md is not installed")
+
+
+def test_agys_rules_go_to_its_home(sources, worker_home):  # noqa: F811
+    (sources / ".gemini").mkdir()
+    (sources / ".gemini/GEMINI.md").write_text("# agy rules\n")
+    data, _ = home_sync.pack([".gemini/GEMINI.md"])
+    # No ~/.gemini: agy is not set up there, and nothing is made for it.
+    answer = install(worker_home, data)
+    assert answer["files"]["agy"].endswith(".gemini is no folder; GEMINI.md is not installed")
+    assert not (worker_home / ".gemini").exists()
+    (worker_home / ".gemini").mkdir()
+    assert status()["stale"] == ["agy"]
+    assert install(worker_home, data)["files"] == {"agy": None}
+    rules = worker_home / ".gemini/GEMINI.md"
+    assert rules.read_text() == "# agy rules\n" and stat.S_IMODE(rules.stat().st_mode) == 0o644
+    # Its home, never config, where its skills go.
+    assert not (worker_home / ".gemini/config").exists()
+    assert status()["files"] == {"agy": None} and status()["stale"] == []
 
 
 def kept(home, path, content):
@@ -769,6 +790,12 @@ def test_the_files_a_launch_reads():
     assert home_sync.own_keys(ALL, "codex") == ["codex", "bin:artefact-url", "bin:notes"]
     assert home_sync.own_keys([".codex/AGENTS.md"], "claude", "oss") == []
     assert home_sync.own_keys([".claude/CLAUDE.md"], "codex") == []
+    assert home_sync.own_keys([*ALL, ".gemini/GEMINI.md"], "agy") == [
+        "agy",
+        "bin:artefact-url",
+        "bin:notes",
+    ]
+    assert home_sync.own_keys([".codex/AGENTS.md"], "agy") == []
 
 
 def test_a_sync_that_cannot_happen_says_why(sources, worker_home, in_process, monkeypatch):  # noqa: F811

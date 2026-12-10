@@ -1409,7 +1409,7 @@ worker too. List those skills in the worker's `"skills"` in `machines.json`: bef
 run, and every other launch there, the dashboard compares the worker's copies with the skill in this
 machine's chezmoi source (`~/.claude/skills/<name>` or `~/.codex/skills/<name>` there, as
 `chezmoi archive` renders it) and installs what differs into every Claude account,
-the default Claude configuration and Codex there. A run whose skills cannot be synced
+the default Claude configuration, Codex and agy (`~/.gemini/config/skills`) there. A run whose skills cannot be synced
 fails with the reason instead of starting without them (a launch you start yourself goes
 ahead with a warning). Skills the sync did not install are left alone, and a skill
 edited in place reaches workers only once it is in the chezmoi source (`chezmoi re-add`). See Skills on workers in `references/supervisor.md`.
@@ -1417,12 +1417,12 @@ edited in place reaches workers only once it is in the chezmoi source (`chezmoi 
 Your agent instructions and small helpers are kept the same way. A worker's copies
 differ from this machine's (they leave out Mac-only tooling), so they live in the chezmoi
 source at the target `~/.config/babysit-pr/worker-home/`, laid out as the worker's home:
-`.claude/CLAUDE.md`, `.codex/AGENTS.md` and `.local/bin/<name>`. List the ones a worker
+`.claude/CLAUDE.md`, `.codex/AGENTS.md`, `.gemini/GEMINI.md` and `.local/bin/<name>`. List the ones a worker
 gets in its `"home_files"` in `machines.json`, for example
 `[".claude/CLAUDE.md", ".codex/AGENTS.md", ".local/bin/artefact-share"]`; no other paths
 are accepted. At the same moments as skills, the dashboard installs what differs:
 `CLAUDE.md` into `~/.claude` and every `~/.claude/accounts/<name>`, `AGENTS.md` into
-Codex's home, helpers into `~/.local/bin`. A file of the same name you made or edited
+Codex's home, `GEMINI.md` into `~/.gemini` (agy's global rules), helpers into `~/.local/bin`. A file of the same name you made or edited
 by hand there is replaced, after its content is kept under
 `~/.local/state/babysit-pr/home-files-saved/` there; a link or a folder in its place is
 left alone and reported. Helper names that would shadow a tool (`git`, `bash`, `claude`

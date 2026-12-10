@@ -1,7 +1,7 @@
 """This user's agent instructions and helpers, kept the same on the workers that name them.
 
 A worker's ``home_files`` in machines.json names files below its home: ``.claude/CLAUDE.md``,
-``.codex/AGENTS.md`` and ``.local/bin/<name>``, nothing else. A worker's copies differ
+``.codex/AGENTS.md``, ``.gemini/GEMINI.md`` and ``.local/bin/<name>``, nothing else. A worker's copies differ
 from this machine's own (they leave out its Mac-only tooling), so each is the target
 ``~/.config/babysit-pr/worker-home/<path>`` in this user's chezmoi source, which
 ``chezmoi archive`` renders as it renders skills (``skill_sync``). The files are packed
@@ -10,7 +10,7 @@ such a worker, and after the dashboard updates its babysit-pr, the worker's mani
 (probe op ``home_files_status``) is compared with it; a differing hash or a missing or
 changed copy there stages the bundle and installs it (``home_files_install``): Claude's
 instructions into the default configuration and every account, Codex's into its home,
-helpers into ``~/.local/bin``.
+agy's into ``~/.gemini``, helpers into ``~/.local/bin``.
 """
 
 import hashlib
@@ -93,6 +93,8 @@ def own_keys(names, agent, account=None):
         keys.append(skill_sync.root_key(agent, account))
     if agent == "codex" and ".codex/AGENTS.md" in names:
         keys.append("codex")
+    if agent == "agy" and ".gemini/GEMINI.md" in names:
+        keys.append("agy")
     bin_prefix = remote_probe.HOME_BIN
     keys += [f"bin:{n[len(bin_prefix) :]}" for n in sorted(names) if n.startswith(bin_prefix)]
     return keys

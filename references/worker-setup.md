@@ -342,15 +342,17 @@ the sandboxed Claude can't save the answers into its read-only `settings.json`. 
 settings already have). `--check` reports an account that is missing either, or that
 is not signed in.
 
-**Instructions.** babysit-bwrap creates a missing `CLAUDE.md` or `AGENTS.md` as an
-empty placeholder, so without them, worker agents run without your rules. The
+**Instructions.** babysit-bwrap creates a missing `CLAUDE.md`, `AGENTS.md` or
+`GEMINI.md` as an empty placeholder, so without them, worker agents run without your rules. The
 dashboard keeps them for you when the worker's `machines.json` entry names them in
 `"home_files"` (step 3): keep the worker's versions in the controller's chezmoi source
-as the targets `~/.config/babysit-pr/worker-home/.claude/CLAUDE.md` and
-`~/.config/babysit-pr/worker-home/.codex/AGENTS.md`, and before each launch there it
+as the targets `~/.config/babysit-pr/worker-home/.claude/CLAUDE.md`,
+`~/.config/babysit-pr/worker-home/.codex/AGENTS.md` and
+`~/.config/babysit-pr/worker-home/.gemini/GEMINI.md`, and before each launch there it
 writes the first into the worker's `~/.claude/CLAUDE.md` and every
-`~/.claude/accounts/<name>/CLAUDE.md`, and the second into `~/.codex/AGENTS.md`, as
-real files (babysit-bwrap refuses links there). Copies you made there by hand are
+`~/.claude/accounts/<name>/CLAUDE.md`, the second into `~/.codex/AGENTS.md`, and the
+third into `~/.gemini/GEMINI.md` (agy's global rules), as real files (babysit-bwrap
+refuses links there). Copies you made there by hand are
 replaced, and so is a hand edit to a synced file on the worker, at the next launch:
 the content it replaces is first kept in `~/.local/state/babysit-pr/home-files-saved/`
 there (named by the file's path and the start of its digest), and the launch's notes
@@ -602,15 +604,15 @@ self-updates outside these checks; reinstall via the script with a new pin inste
    `claude-account:<name>` for each named Claude login on that machine. Paths are the
    worker's own; never copy `/Users/...` paths into worker records. Add
    `"skills": ["merge-forward", "wt-task"]` to keep those personal skills from the Mac's
-   chezmoi source in sync on the worker: each launch there installs them into every `~/.claude/accounts/<name>/skills`, `~/.claude/skills` and
-   `~/.codex/skills` first (Skills on workers in the supervisor reference). Do not copy
+   chezmoi source in sync on the worker: each launch there installs them into every `~/.claude/accounts/<name>/skills`, `~/.claude/skills`,
+   `~/.codex/skills` and, once agy is signed in there, `~/.gemini/config/skills` first (Skills on workers in the supervisor reference). Do not copy
    or link skills there by hand under the same names: the sync leaves folders it did not
    make alone. Add, for example,
    `"home_files": [".claude/CLAUDE.md", ".codex/AGENTS.md", ".local/bin/artefact-share"]`
    to keep the worker's instructions and helpers from
    `~/.config/babysit-pr/worker-home/` in the chezmoi source (Home files on workers in
-   the supervisor reference); only `.claude/CLAUDE.md`, `.codex/AGENTS.md` and
-   `.local/bin/<name>` are accepted.
+   the supervisor reference); only `.claude/CLAUDE.md`, `.codex/AGENTS.md`,
+   `.gemini/GEMINI.md` and `.local/bin/<name>` are accepted.
 
 4. Keep the worker's babysit-pr at the controller's SHA: rerun the user step with the
    new `--sha` after updating the controller. A mismatch blocks remote work.

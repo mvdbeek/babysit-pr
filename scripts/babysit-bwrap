@@ -561,11 +561,16 @@ fi
 # every launch: settings and hooks, plugins, skills, commands, agents and instructions.
 # Missing ones become empty placeholders first, or an agent could create them for the
 # next launch to load; a link is refused, since binding it would follow it outside.
-# agy's settings (hooks and trusted folders), its MCP servers and plugin choices,
-# instructions, skills and plugins. The sign-in, conversations and caches below
-# antigravity-cli stay writable.
-agy_code=(GEMINI.md skills config/config.json config/mcp_config.json antigravity-cli/settings.json
-  antigravity-cli/builtin antigravity-cli/plugins)
+# agy's global rules (GEMINI.md and AGENTS.md, in ~/.gemini and in config), and what it
+# loads from config: rules, skills, plugins, subagents and workflows, their manifests,
+# hooks, MCP servers and settings; then its CLI settings and hooks, and its builtin and
+# installed plugins. The sign-in, conversations and caches below antigravity-cli, and the
+# rest of config (projects, sidecars), stay writable.
+agy_code=(GEMINI.md AGENTS.md config/GEMINI.md config/AGENTS.md config/rules config/skills
+  config/plugins config/agents config/workflows config/global_workflows config/rules.json
+  config/skills.json config/plugins.json config/agents.json config/workflows.json
+  config/hooks.json config/config.json config/mcp_config.json antigravity-cli/settings.json
+  antigravity-cli/hooks.json antigravity-cli/builtin antigravity-cli/plugins)
 read_only_code() {
   local dir=$1 name path placeholder
   shift

@@ -522,6 +522,40 @@ def test_codex_home_is_where_codex_reads_its_skills(skills, worker_home, monkeyp
     assert not (worker_home / ".codex/skills").exists()
 
 
+def test_agy_gets_the_skills_where_it_reads_them(skills, worker_home):
+    # No ~/.gemini, no agy: nothing is made for it.
+    data, _ = skill_sync.pack(["wt-task"])
+    assert "agy" not in install(worker_home, data)["roots"]
+    assert not (worker_home / ".gemini").exists()
+    # A signed-in agy without config yet: the copy goes to config/skills, both private.
+    (worker_home / ".gemini").mkdir()
+    assert status()["roots"]["agy"].endswith(".gemini/config/skills/wt-task is missing")
+    assert status()["stale"] == ["agy"]
+    assert install(worker_home, data)["roots"]["agy"] is None
+    config = worker_home / ".gemini/config"
+    assert stat.S_IMODE(config.stat().st_mode) == 0o700
+    assert stat.S_IMODE((config / "skills").stat().st_mode) == 0o700
+    assert (config / "skills/wt-task/SKILL.md").read_text().endswith("Hand off.\n")
+    assert not (worker_home / ".gemini/skills").exists()
+    assert status()["roots"]["agy"] is None and status()["stale"] == []
+    (config / "skills/wt-task/SKILL.md").write_text("tampered\n")
+    assert status()["roots"]["agy"].endswith(".gemini/config/skills/wt-task was changed")
+
+
+def test_a_linked_agy_config_is_never_followed(skills, worker_home):
+    target = worker_home / "target"
+    target.mkdir()
+    (worker_home / ".gemini").mkdir()
+    (worker_home / ".gemini/config").symlink_to(target)
+    data, _ = skill_sync.pack(["wt-task"])
+    gemini = (worker_home / ".gemini").resolve()
+    left_alone = f"{gemini}/config/skills is a symbolic link or no folder; left alone"
+    assert status()["roots"]["agy"] == left_alone
+    assert install(worker_home, data)["roots"]["agy"] == left_alone
+    assert not list(target.iterdir())
+    assert skill_sync.root_key("agy") == "agy"
+
+
 def test_a_changed_or_missing_copy_is_stale_and_put_back(skills, worker_home):
     data, digest = skill_sync.pack(["merge-forward"])
     install(worker_home, data)
@@ -850,6 +884,9 @@ def test_only_the_launchs_own_unwritable_folder_stops_it(skills, worker_home, in
             skill_sync.ensure(controller, m, "claude", "psu")
         with pytest.raises(ValueError, match="has no skills folder for claude:gone"):
             skill_sync.ensure(controller, m, "claude", "gone")
+        # agy's own folder is required like any other: none without ~/.gemini.
+        with pytest.raises(ValueError, match="has no skills folder for agy"):
+            skill_sync.ensure(controller, m, "agy")
     finally:
         psu.chmod(0o700)
 
