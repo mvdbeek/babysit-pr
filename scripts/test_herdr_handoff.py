@@ -143,7 +143,7 @@ def rig(tmp_path, monkeypatch, request):
         if agent == "claude" and len(state["sent"]) == 1 and not state.get("single_press"):
             # Claude only shows its confirmation hint; the process stays in the foreground.
             if state.get("hint", True):
-                state["screen"] += "\n" + handoff.CLAUDE_EXIT_HINT
+                state["screen"] += "\n" + state.get("hint_text", handoff.CLAUDE_EXIT_HINTS[0])
             if state.get("after_first_key"):
                 state["after_first_key"]()
             return "{}"
@@ -329,7 +329,18 @@ def test_changes_during_display_wait_cancel(rig, change):
 
 
 @pytest.mark.parametrize(
-    "reason", ["draft", "question", "new_turn", "process", "terminal", "queued", "race", "scroll"]
+    "reason",
+    [
+        "draft",
+        "question",
+        "new_turn",
+        "process",
+        "terminal",
+        "queued",
+        "queued_now",
+        "race",
+        "scroll",
+    ],
 )
 def test_changes_cancel_without_keys(rig, reason):
     target, home, db, state = rig
@@ -345,6 +356,10 @@ def test_changes_cancel_without_keys(rig, reason):
         state["info"]["terminal_id"] = "replaced"
     elif reason == "queued":
         state["screen"] += "\nQueued follow-up inputs"
+    elif reason == "queued_now":
+        # Claude Code 2.1.339 and later mark each queued message and say so in the composer.
+        state["screen"] += "\n❯ also this\n  ⎿  Queued · ctrl+enter to send now"
+        state["screen"] += "\n❯ Press up to edit queued messages"
     elif reason == "race":
         state["screen2"] = "[receipt]\n› new draft"
     elif reason == "scroll":
@@ -357,8 +372,11 @@ def test_changes_cancel_without_keys(rig, reason):
 
 
 @pytest.mark.parametrize("rig", ["claude"], indirect=True)
-def test_claude_repeats_exit_key_while_confirming(rig):
+# Claude Code before 2.1.339 asked for the second Ctrl-D in other words.
+@pytest.mark.parametrize("hint", handoff.CLAUDE_EXIT_HINTS)
+def test_claude_repeats_exit_key_while_confirming(rig, hint):
     target, home, db, state = rig
+    state["hint_text"] = hint
     handoff.perform(target, home, db)
     assert len(state["sent"]) == 2
     assert supervisor.get_job(db, "watch")["status"] == "watching"
@@ -386,7 +404,9 @@ def test_claude_without_hint_never_repeats_or_releases(rig):
 
 
 @pytest.mark.parametrize("rig", ["claude"], indirect=True)
-@pytest.mark.parametrize("reason", ["draft", "wrapped", "stale_hint", "codex_layout"])
+@pytest.mark.parametrize(
+    "reason", ["draft", "wrapped", "stale_hint", "interrupt_hint", "codex_layout"]
+)
 def test_claude_changes_cancel_without_keys(rig, reason):
     target, home, db, state = rig
     if reason == "draft":
@@ -394,7 +414,9 @@ def test_claude_changes_cancel_without_keys(rig, reason):
     elif reason == "wrapped":
         state["screen"] = "[receipt]\n" + RULE + "\n❯\xa0\n  second line\n" + RULE
     elif reason == "stale_hint":
-        state["screen"] += "\n" + handoff.CLAUDE_EXIT_HINT
+        state["screen"] += "\n" + handoff.CLAUDE_EXIT_HINTS[0]
+    elif reason == "interrupt_hint":
+        state["screen"] += "\n" + handoff.CLAUDE_INTERRUPT_HINTS[0]
     elif reason == "codex_layout":
         state["screen"] = "[receipt]\n" + EMPTY
     with pytest.raises(RuntimeError):
@@ -620,7 +642,7 @@ def test_claude_waits_for_confirmation_to_render(rig):
     target, home, db, state = rig
     state["hint"] = False
     state["on_sleep"] = lambda: state.update(
-        screen="[receipt]\n" + CLAUDE_EMPTY + "\n" + handoff.CLAUDE_EXIT_HINT
+        screen="[receipt]\n" + CLAUDE_EMPTY + "\n" + handoff.CLAUDE_EXIT_HINTS[0]
     )
     handoff.perform(target, home, db)
     assert len(state["sent"]) == 2

@@ -65,7 +65,14 @@ AGENTS: dict[str, dict[str, str | None]] = {
     # (``agy_cli.latest_session``) names it instead.
     "agy": dict(env=None, process="agy", label="Antigravity"),
 }
-CLAUDE_EXIT_HINT = "Press Ctrl-D again to exit"
+# What Claude shows after one Ctrl-D, asking for the second; and after one Ctrl-C. Claude
+# Code 2.1.339 shortened "Press Ctrl-D again to exit" to "ctrl+d again to exit"; both
+# are read, so an agent still running an older version is exited too.
+CLAUDE_EXIT_HINTS = ("ctrl+d again to exit", "Press Ctrl-D again to exit")
+CLAUDE_INTERRUPT_HINTS = ("ctrl+c again to exit", "Press Ctrl-C again")
+# Input Claude holds for after its turn: before 2.1.339 listed under "Queued follow-up
+# inputs"; since, each marked "Queued", with this placeholder in the composer.
+CLAUDE_QUEUED = ("Queued follow-up inputs", "Press up to edit queued messages")
 AGY_EXIT_HINT = "press ctrl+d again to exit"
 # What agy's footer, below its composer, says while it is not free to exit: a turn
 # runs (or a menu is open), messages wait in its queue, background tasks run, whose end
@@ -325,14 +332,22 @@ def fingerprint(path, machine=None, home=None):
     return stat.st_ino, stat.st_size, stat.st_mtime_ns
 
 
+def exit_hint(plain):
+    """Whether Claude's plain screen asks for a second Ctrl-D, in any version's words."""
+    return any(hint in plain for hint in CLAUDE_EXIT_HINTS)
+
+
 def verify_screen(target, info, screen, *, confirming=False):
     plain = SGR.sub("", screen)
     if info.get("scroll", {}).get("offset_from_bottom", 0) != 0:
         raise RuntimeError("Terminal is scrolled; leave it under user control")
     agent = target.get("agent", "codex")
-    if "Queued follow-up inputs" in plain or "esc to interrupt" in plain:
+    if any(hint in plain for hint in (*CLAUDE_QUEUED, "esc to interrupt")):
         raise RuntimeError("Queued input or background work is visible; agent left open")
-    if (CLAUDE_EXIT_HINT in plain and not confirming) or "Press Ctrl-C again" in plain:
+    # agy's own "press ctrl+d again to exit" is read from its footer below.
+    if agent != "agy" and (
+        (exit_hint(plain) and not confirming) or any(h in plain for h in CLAUDE_INTERRUPT_HINTS)
+    ):
         raise RuntimeError("Exit keys are already being pressed in this pane; handoff cancelled")
     if agent == "agy":
         # The footer is what follows the last rule.
@@ -655,7 +670,7 @@ def send_exit(target, expected, before, owned, save, machine=None, home=None, *,
             confirmation = read_screen(target["pane_id"])
             # Reuse every input check, allowing only our own exit confirmation hint.
             verify_screen(target, info, confirmation, confirming=True)
-            if CLAUDE_EXIT_HINT in SGR.sub("", confirmation):
+            if exit_hint(SGR.sub("", confirmation)):
                 owned()
                 save("exit_repeated", screen_before=confirmation)
                 herdr("agent", "send-keys", pane, "ctrl+d")
