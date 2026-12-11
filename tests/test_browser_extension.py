@@ -716,14 +716,19 @@ REPORT = """# Review: test/repo#1
 
 
 class FakeOverview:
-    """The Workspaces tab's rows: a checkout here linked to test/repo#1 and one on a worker
-    linked to issue #3."""
+    """The Workspaces tab's rows: a checkout here linked to test/repo#1, one on a worker
+    linked to issue #3, and test/repo#4's review checkout, not linked to anything yet."""
+
+    def __init__(self):
+        self.started = []
 
     def snapshot(self, start=True):
+        self.started.append(start)
         return {
             "workspaces": [
                 {
                     "key": "/src/worktrees/repo/review-pr-1",
+                    "path": "/src/worktrees/repo/review-pr-1",
                     "name": "review-pr-1",
                     "branch": "review-pr-1",
                     "agent_status": "idle",
@@ -737,6 +742,14 @@ class FakeOverview:
                     "machine_label": "mini",
                     "agent_status": "working",
                     "links": [{"url": "https://github.com/test/repo/issues/3", "kind": "issue"}],
+                },
+                {
+                    "key": "/src/worktrees/repo/review-pr-4",
+                    "path": "/src/worktrees/repo/review-pr-4",
+                    "name": "review-pr-4",
+                    "branch": "review-pr-4",
+                    "agent_status": "idle",
+                    "links": [],
                 },
             ]
         }
@@ -762,6 +775,19 @@ def reviewed(extension_server, monkeypatch, tmp_path):
             "date": "2026-11-22",
             "label": "2026-11-22",
             "report": str(out / "2026-11-22-pr1.md"),
+        }
+    )
+    (out / "2026-11-22-pr4.md").write_text(REPORT)
+    store.record(
+        {
+            "source": "sweep",
+            "repo": "test/repo",
+            "number": 4,
+            "head": "4440000aaaa",
+            "date": "2026-11-22",
+            "label": "2026-11-22",
+            "report": str(out / "2026-11-22-pr4.md"),
+            "checkout": "/src/worktrees/repo/review-pr-4",
         }
     )
     monkeypatch.setattr(extension_server, "reviews", store)
@@ -815,6 +841,15 @@ def test_pages_report_reviews_workspaces_and_where_the_dashboard_shows_them(revi
     # An issue lists its checkouts, a worker's too, with no review.
     assert value["pages"][issue]["kind"] == "issue" and value["pages"][issue]["review"] is None
     assert [w["machine"] for w in value["pages"][issue]["workspaces"]] == ["mini"]
+    # A review's checkout shows before GitHub links its branch to the pull request.
+    four = "https://github.com/test/repo/pull/4"
+    code, other, _ = request(
+        reviewed, "/api/extension", {"action": "pages", "urls": [four]}, headers
+    )
+    assert code == 200
+    assert [w["name"] for w in other["pages"][four]["workspaces"]] == ["review-pr-4"]
+    # Looking brings a due rescan forward, so new checkouts appear without the tab open.
+    assert reviewed.workspace_overview.started and all(reviewed.workspace_overview.started)
     # Neither in the overview nor reviewed nor checked out: nothing to show or open.
     assert value["pages"][two] == {
         "kind": "pr",
