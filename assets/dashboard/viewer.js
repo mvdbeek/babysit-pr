@@ -911,7 +911,7 @@
       (fork
         ? `${agentName(data)}${subagentLabel(data.session)} ${data.session.id} of session ` +
           `${fork}, recorded in ${data.session.recorded_in}. It worked in this checkout; ` +
-          `it cannot be resumed here, only its session there. `
+          `a resume goes on with its session, not the subagent, in the checkout it was recorded in. `
         : "") +
       `${fork ? "Transcript" : `${agentName(data)} session ${data.session.id}`}, ` +
       `${data.total} entries, updated ${date(data.session.updated)}.` +
@@ -1784,7 +1784,9 @@
       sessions.map((session) => [
         session.id,
         // The babysit watcher resumes a watched session itself; resuming it is refused.
-        sessionLabel(session) + (session.watched ? " (babysit watch)" : ""),
+        sessionLabel(session) +
+          recordedElsewhere(session) +
+          (session.watched ? " (babysit watch)" : ""),
       ]),
       keep(sessions.map((session) => session.id)),
       () => {
@@ -1794,11 +1796,25 @@
     );
     resume.title =
       "No agent is running; the message resumes this session" +
+      (sessions.some((session) => session.recorded_in)
+        ? ". A subagent's session that worked here resumes in the checkout it was recorded in"
+        : "") +
       (sessions.some((session) => session.archived)
         ? ". An archived one has its session file written back first, from the copy the dashboard kept"
         : "");
     holder.append(resume);
     renderWatch();
+  }
+  // The session of a subagent that worked here, which resumes where it was recorded.
+  function recordedElsewhere(session) {
+    return session.recorded_in ? ` · recorded in ${baseName(session.recorded_in)}` : "";
+  }
+  function baseName(path) {
+    return path.replace(/\/+$/, "").split("/").pop() || path;
+  }
+  // Where a resume went on, when not in this checkout.
+  function resumedThere(value) {
+    return value.recorded_in ? ` of the workspace on ${value.recorded_in}` : "";
   }
   // The transcript shown, when it is a subagent's of a session recorded elsewhere.
   function shownFork() {
@@ -3387,8 +3403,8 @@
         status,
         value.warning ||
           (value.resumed
-            ? `${stopWatch ? `Cancelled babysit watch ${stopWatch}, resumed` : "Resumed"} the session in ${value.pane} and sent the message.${writtenBack(value)}${quits}`
-            : `Sent to the agent in ${value.pane}.${quits}`),
+            ? `${stopWatch ? `Cancelled babysit watch ${stopWatch}, resumed` : "Resumed"} the session in ${value.pane}${resumedThere(value)} and sent the message.${writtenBack(value)}${quits}`
+            : `Sent to the agent in ${value.pane}${resumedThere(value)}.${quits}`),
       );
       // The transcript shows the new turn soon after; load just its tail, like the poll, so
       // expanded tool calls and the scroll position stay as they are. A load still running
@@ -3449,7 +3465,7 @@
       tell(
         status,
         value.warning ||
-          `${stopWatch ? `Cancelled babysit watch ${stopWatch} and resumed` : "Resumed"} the session in ${value.pane}; continue in Collie.${writtenBack(value)}`,
+          `${stopWatch ? `Cancelled babysit watch ${stopWatch} and resumed` : "Resumed"} the session in ${value.pane}${resumedThere(value)}; continue in Collie.${writtenBack(value)}`,
       );
     } finally {
       sending = false;

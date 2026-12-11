@@ -68,6 +68,8 @@ PROMPT_KEEP = 86400
 RESUME = {"claude": ["--resume"], "codex": ["--no-daemon", "resume"], "agy": ["--conversation"]}
 # A resumed agent can take a while to be recognized; until then a repeat is refused.
 RECENT_RESUME = 120
+# Ahead of a message sent from the checkout a subagent of the session worked in.
+FROM_FORK_CHECKOUT = "(Sent from the checkout {}, where your subagent worked.)"
 ENDED_WATCHES = {"closed", "stopped"}
 REPAIR_RUNNING = "a babysit repair is running in this session right now"
 # Claude Code's question dialog (as of 2.1): a number key picks an option, and on a
@@ -256,13 +258,16 @@ def recorded(root, home=None, machine=None):
     return workspace_viewer.remote_sessions(home, machine, root)
 
 
-def sessions(workspace_id, home=None, machine=None):
+def sessions(workspace_id, home=None, machine=None, parents=True):
     """Sessions recorded in the workspace's checkout that a message could resume."""
-    return checkout_sessions(workspace_root(workspace_id, machine), home, machine)
+    return checkout_sessions(workspace_root(workspace_id, machine), home, machine, parents)
 
 
-def checkout_sessions(root, home=None, machine=None):
-    """Sessions recorded in a checkout that a message could resume."""
+def checkout_sessions(root, home=None, machine=None, parents=True):
+    """Sessions a message from a checkout could resume: those recorded in it, then, with
+    ``parents``, the sessions of subagents that worked in it, which resume in the
+    checkout they were recorded in, named by ``recorded_in`` (``fork_parents``). Those
+    are looked for only while a message could resume one: with no agent running."""
     # The watch that owns a session is named up front, so the reader can cancel it
     # before resuming instead of meeting a refusal.
     watched = {
@@ -270,20 +275,118 @@ def checkout_sessions(root, home=None, machine=None):
         for job in watch_jobs(home)
         if job.get("status") not in ENDED_WATCHES
     }
+    own = recorded(root, home, machine)
+    ids = {session["id"] for session in own}
+    others = [
+        {**session, "recorded_in": checkout}
+        for checkout, session in (fork_parents(root, home, machine) if parents else [])
+        if session["id"] not in ids
+    ]
     return [
         {
             **{
                 k: v
                 for k, v in session.items()
-                if k in {"id", "agent", "title", "updated", "claude_account", "archived"}
+                if k
+                in {"id", "agent", "title", "updated", "claude_account", "archived", "recorded_in"}
             },
             "watched": session["id"] in watched,
             **(
                 {"watch": watch_summary(watched[session["id"]])} if session["id"] in watched else {}
             ),
         }
-        for session in recorded(root, home, machine)
+        for session in [*own, *others]
     ]
+
+
+def fork_parents(root, home=None, machine=None):
+    """The sessions of the subagents that worked in the checkout ``root`` though their
+    session was recorded in another, as (that checkout, its row as ``recorded`` lists it).
+
+    Claude resumes a session, never one of its subagents, so a message from here goes on
+    with the parent conversation where it was recorded. One whose checkout is gone, or no
+    longer has it, is left out, and so is the home folder or a checkout holding ``root``.
+    A worker's probe takes only a checkout's top, so there the directory the session was
+    recorded in must be one.
+    """
+    try:
+        if machine is None:
+            found = workspace_viewer.forks(root)
+        else:
+            found = workspace_viewer.remote_forks(home, machine, root)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+    parents: dict[str, str] = {}
+    for fork in found:
+        parents.setdefault(fork["fork_of"], fork["recorded_in"])
+    # Each checkout is listed once, however many of its sessions had subagents here.
+    checkouts: dict[str, tuple[str, list] | None] = {}
+    listed = []
+    for session_id, directory in parents.items():
+        if directory not in checkouts:
+            checkouts[directory] = parent_checkout(directory, root, home, machine)
+        there = checkouts[directory]
+        if there is None:
+            continue
+        checkout, rows = there
+        row = next((s for s in rows if s["id"] == session_id), None)
+        if row is None:
+            # Older than the newest its checkout lists: looked up by its ID instead.
+            row = session_by_id(session_id, home, machine)
+            if row is None or not inside(row["_cwd"], checkout):
+                continue
+        if row["agent"] in RESUME:
+            listed.append((checkout, row))
+    return listed
+
+
+# Parent directories that named no checkout lately, by (machine, directory): a worker's
+# failed probe is not cached by its listing, and the agent poll would repeat it.
+_no_checkout: dict[tuple[str | None, str], float] = {}
+
+
+def parent_checkout(directory, root, home=None, machine=None):
+    """The checkout a fork's session was recorded in ``directory`` and its sessions, or
+    None when there is none to resume in from ``root``."""
+    key = (machine.id if machine else None, directory)
+    missed = _no_checkout.get(key)
+    if missed is not None and time.monotonic() - missed < workspace_viewer.SESSION_TTL:
+        return None
+    try:
+        checkout = directory if machine is not None else checkout_top(directory)
+        if machine is None and (
+            Path(checkout) == Path.home().resolve() or inside(str(Path(root).resolve()), checkout)
+        ):
+            raise ValueError("Not a checkout of its own")
+        found = (checkout, recorded(checkout, home, machine))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        _no_checkout[key] = time.monotonic()
+        while len(_no_checkout) > 64:
+            _no_checkout.pop(next(iter(_no_checkout)), None)
+        return None
+    _no_checkout.pop(key, None)
+    return found
+
+
+def session_by_id(session_id, home=None, machine=None):
+    """A session's row wherever it was recorded, on this machine or ``machine``."""
+    try:
+        if machine is None:
+            return workspace_viewer.session_anywhere(session_id)
+        return workspace_viewer.remote_session_anywhere(home, machine, session_id)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def inside(path, checkout):
+    """Whether ``path`` is ``checkout`` or lies below it, as their strings spell them (a
+    worker's paths are not looked up here)."""
+    return path == checkout or path.startswith(checkout.rstrip("/") + "/")
+
+
+def checkout_top(directory):
+    """The top of this machine's checkout that holds ``directory``."""
+    return str(Path(workspace_viewer.git_text(directory, "rev-parse", "--show-toplevel")).resolve())
 
 
 def send(request, home=None, *, expected_session=None, checkout=None, machine=None, prepare=None):
@@ -2340,6 +2443,21 @@ def resume(
     if root is None:
         root = workspace_root(workspace_id, machine)
     chosen = next((s for s in recorded(root, home, machine) if s["id"] == session_id), None)
+    # The session of a subagent that worked here goes on where it was recorded: in the
+    # workspace open on that checkout, or one opened there.
+    # A settings change resumes in the pane its agent was quit in, never elsewhere.
+    parent = None
+    if chosen is None and into is None:
+        parent = next(
+            (p for p in fork_parents(root, home, machine) if p[1]["id"] == session_id), None
+        )
+        if parent is not None:
+            # The agent works in its own checkout: it is told which one the reader is in,
+            # whose paths the message's review comments name.
+            if text:
+                text = f"{FROM_FORK_CHECKOUT.format(root)}\n\n{text}"
+            root, chosen = parent
+            workspace_id = None
     if chosen is None or chosen["agent"] not in RESUME:
         raise ValueError("That session is not recorded for this workspace")
     restored = bool(chosen.get("archived"))
@@ -2355,7 +2473,23 @@ def resume(
 
     def result(value):
         value = warned(value, skills_warning)
+        if parent is not None:
+            value = {**value, "recorded_in": root}
         return {**value, "restored": True} if restored else value
+
+    def busy(running):
+        """Refuse a second agent where one runs; a parent's own agent takes the message."""
+        if parent is None:
+            raise ValueError("An agent is already running in this workspace; send to it instead")
+        same = next((a for a in running if a.get("session") == session_id), None)
+        if same is not None:
+            if not text:
+                raise ValueError(f"This session is already running in {same['pane']}")
+            return result(prompt(same, text, machine))
+        raise ValueError(
+            f"An agent is already running in the workspace on {root}, where this session "
+            "was recorded; send to it there instead"
+        )
 
     if machine is not None and chosen["agent"] == "claude" and not chosen.get("claude_account"):
         raise ValueError(f"That session's Claude home is not an account on {machine.label}")
@@ -2387,7 +2521,7 @@ def resume(
         running = workspace_id and agents(workspace_id, machine=machine)
         if running and (into is None or any(a["pane"] == into for a in running)):
             # Two agents on one conversation would interleave; talk to the running one.
-            raise ValueError("An agent is already running in this workspace; send to it instead")
+            return busy(running)
         recent = _recent.get(session_id)
         if recent and time.monotonic() - recent[1] < RECENT_RESUME:
             raise ValueError(
@@ -2423,10 +2557,8 @@ def resume(
             # one on its checkout again, whose first pane is a new shell.
             live, pane = reopen(root, machine, found)
             workspace_id = workspace_id or live
-            if agents(workspace_id, machine=machine):
-                raise ValueError(
-                    "An agent is already running in this workspace; send to it instead"
-                )
+            if running := agents(workspace_id, machine=machine):
+                return busy(running)
         if pane is None:
             cron_agents.sweep_run_panes(live, machine)
             panes = [

@@ -3116,6 +3116,97 @@ def test_a_just_resumed_session_is_not_resumed_again(exited, monkeypatch):
     assert len(read(state)["runs"]) == 1
 
 
+def test_a_subagents_session_is_resumed_from_its_checkout_where_it_was_recorded(
+    exited, site, tmp_path, monkeypatch
+):
+    """A subagent of the session recorded in merged-work did dirty-work's work; nothing
+    was recorded in dirty-work, so a message from there goes on with that session in
+    merged-work's workspace."""
+    state, sid, checkout, home = exited
+    worktrees = site[3]
+    forked = (worktrees / "dirty-work").resolve()
+    folder = next((tmp_path / "claude" / "projects").glob(f"*/{sid}.jsonl")).with_suffix("")
+    subagents = folder / "subagents"
+    subagents.mkdir(parents=True)
+    edit = {"file_path": f"{forked}/a.py", "old_string": "a", "new_string": "b"}
+    (subagents / "agent-a1b2c3d4.jsonl").write_text(
+        "".join(
+            json.dumps(record) + "\n"
+            for record in [
+                {"type": "user", "isSidechain": True, "cwd": str(checkout), "message": {}},
+                {
+                    "type": "assistant",
+                    "isSidechain": True,
+                    "cwd": str(checkout),
+                    "message": {
+                        "content": [{"type": "tool_use", "id": "t1", "name": "Edit", "input": edit}]
+                    },
+                },
+            ]
+        )
+    )
+    monkeypatch.setattr(agent_messages, "RESUME_WAIT", 0)
+    assert agent_messages.checkout_sessions(str(forked), home) == [
+        {
+            "id": sid,
+            "agent": "claude",
+            "title": "Fix it",
+            "updated": ANY,
+            "recorded_in": str(checkout.resolve()),
+            "watched": False,
+        }
+    ]
+    # A session recorded there is listed first; the parent after it.
+    own = "8f2c6f0e-3b7a-4d34-9a8f-2b8d6c1e9a11"
+    own_folder = folder.parent.with_name("".join(c if c.isalnum() else "-" for c in str(forked)))
+    own_folder.mkdir()
+    (own_folder / f"{own}.jsonl").write_text(
+        json.dumps({"type": "user", "cwd": str(forked), "sessionId": own, "message": {}}) + "\n"
+    )
+    assert [
+        (s["id"], s.get("recorded_in")) for s in agent_messages.checkout_sessions(forked, home)
+    ] == [(own, None), (sid, str(checkout.resolve()))]
+    # Only while no agent runs, when a message would resume one.
+    assert [s["id"] for s in agent_messages.checkout_sessions(forked, home, parents=False)] == [own]
+    (own_folder / f"{own}.jsonl").unlink()
+    # Older than the newest merged-work lists, it is found by its ID.
+    newest = wso_viewer.MAX_SESSIONS
+    monkeypatch.setattr(wso_viewer, "MAX_SESSIONS", 0)
+    assert [s["id"] for s in agent_messages.checkout_sessions(forked, home)] == [sid]
+    monkeypatch.setattr(wso_viewer, "MAX_SESSIONS", newest)
+
+    # Reopened without a message, in the workspace open on merged-work, not dirty-work.
+    value = agent_messages.send({"resume": sid, "text": ""}, home, checkout=str(forked))
+    assert value["resumed"] == sid and value["recorded_in"] == str(checkout.resolve())
+    data = read(state)
+    assert data["splits"] == [
+        ["w1:p1", "--direction", "right", "--cwd", str(checkout.resolve()), "--no-focus"]
+    ]
+    assert data["agents"][0]["workspace_id"] == "w1"
+    assert data["agents"][0]["argv"] == ["--resume", sid]
+    # Its agent now runs there: the next message from dirty-work goes to it, saying
+    # which checkout it is about.
+    agent_messages._recent.clear()
+    value = agent_messages.send(
+        {"resume": sid, "text": "did they address this?"}, home, checkout=str(forked)
+    )
+    assert value["recorded_in"] == str(checkout.resolve()) and "resumed" not in value
+    assert calls(state, ["agent", "prompt"])[-1][2:4] == [
+        data["agents"][0]["pane_id"],
+        f"(Sent from the checkout {forked}, where your subagent worked.)\n\ndid they address this?",
+    ]
+    assert len(read(state)["runs"]) == 1
+    # Another session's agent there is never joined by a second; the refusal says where.
+    data = read(state)
+    data["agents"][0]["agent_session"] = {"value": "other"}
+    state.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match=f"workspace on {re.escape(str(checkout.resolve()))}"):
+        agent_messages.send({"resume": sid, "text": "go"}, home, checkout=str(forked))
+    # A session no subagent of dirty-work belongs to is still refused.
+    with pytest.raises(ValueError, match="not recorded for this workspace"):
+        agent_messages.send({"resume": own, "text": "go"}, home, checkout=str(forked))
+
+
 def test_a_watched_session_is_left_to_the_watcher(exited):
     import fcntl
 
