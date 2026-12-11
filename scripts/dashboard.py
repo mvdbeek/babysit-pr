@@ -1992,10 +1992,13 @@ class Handler(BaseHTTPRequestHandler):
                     # The workspace now open on this checkout: none once closed, another
                     # ID once reopened, which the viewer then follows.
                     live = workspace_viewer.live_workspace(workspace_id, machine)
+                    running = agent_messages.docker_status(workspace_id, live, machine)
                     value = {
-                        "agents": agent_messages.docker_status(workspace_id, live, machine),
+                        "agents": running,
+                        # A subagent's session recorded elsewhere is offered only while
+                        # a message would resume one.
                         "sessions": agent_messages.sessions(
-                            workspace_id, self.server.home, machine
+                            workspace_id, self.server.home, machine, parents=not running
                         ),
                         # A draft names its checkout, so a reused workspace ID cannot
                         # deliver another checkout's comments.

@@ -1084,17 +1084,16 @@ def test_a_session_whose_file_was_deleted_is_still_read_and_searched_as_archived
     page.screenshot(path=f"reports/workspaces-transcript-archived-{width}.png")
 
 
-def test_a_fork_that_worked_in_a_checkout_is_shown_there_with_its_session(
-    page, site, tmp_path, monkeypatch
-):
-    """A fork of a session recorded in another checkout did all of this checkout's work."""
-    url, plugin, _ = site
+FORK_PARENT = "8f2c6f0e-3b7a-4d34-9a8f-2b8d6c1e9a10"
+
+
+def forked_checkout(plugin, tmp_path, monkeypatch):
+    """A checkout where a fork of a session recorded in /src/other did all the work."""
     checkout = tmp_path / "wt" / "forked"
     checkout.mkdir(parents=True)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
-    parent = "8f2c6f0e-3b7a-4d34-9a8f-2b8d6c1e9a10"
-    folder = tmp_path / "claude" / "projects" / "-src-other" / parent / "subagents"
+    folder = tmp_path / "claude" / "projects" / "-src-other" / FORK_PARENT / "subagents"
     folder.mkdir(parents=True)
     edit = {"file_path": f"{checkout}/a.py", "old_string": "a", "new_string": "b"}
     records = [
@@ -1118,7 +1117,17 @@ def test_a_fork_that_worked_in_a_checkout_is_shown_there_with_its_session(
         json.dumps({"agentType": "fork", "description": "Fix the other checkout"})
     )
     plugin.value["workspaces"] = [row("forked", key=str(checkout), path=str(checkout))]
-    # No agent runs there, and no session recorded there can be resumed.
+    return checkout
+
+
+def test_a_fork_that_worked_in_a_checkout_is_shown_there_with_its_session(
+    page, site, tmp_path, monkeypatch
+):
+    """A fork of a session recorded in another checkout did all of this checkout's work."""
+    url, plugin, _ = site
+    checkout = forked_checkout(plugin, tmp_path, monkeypatch)
+    parent = FORK_PARENT
+    # No agent runs there, and not even its session can be resumed: its checkout is gone.
     page.route(
         "**/api/workspace-agents?*",
         lambda route: route.fulfill(
@@ -1139,6 +1148,70 @@ def test_a_fork_that_worked_in_a_checkout_is_shown_there_with_its_session(
         f"No agent is running and no session was recorded here. Resume session {parent} in"
         " /src/other to continue its work."
     )
+
+
+def test_a_forks_session_is_offered_and_resumed_where_it_was_recorded(
+    page, site, tmp_path, monkeypatch
+):
+    """Nothing was recorded in the fork's checkout: a message from it goes on with the
+    fork's session, in the checkout that session was recorded in."""
+    url, plugin, _ = site
+    checkout = forked_checkout(plugin, tmp_path, monkeypatch)
+    session = {
+        "id": FORK_PARENT,
+        "agent": "claude",
+        "title": "Review the pull request",
+        "updated": 1,
+        "recorded_in": "/src/other",
+        "watched": False,
+    }
+    sent = []
+    page.route(
+        "**/api/workspace-agents?*",
+        lambda route: route.fulfill(
+            json={"agents": [], "sessions": [session], "path": str(checkout), "workspace": None}
+        ),
+    )
+
+    def message(route):
+        sent.append(route.request.post_data_json)
+        route.fulfill(
+            json={
+                "sent": True,
+                "pane": "w5:p2",
+                "resumed": FORK_PARENT,
+                "recorded_in": "/src/other",
+            }
+        )
+
+    page.route("**/api/workspace-message", message)
+    page.goto(url + "/#workspaces")
+    line = page.locator("#ws-list tr").filter(has=page.get_by_text("forked", exact=True))
+    line.get_by_role("button", name="Transcript", exact=True).click()
+    dialog = page.locator("#ws-viewer")
+    expect(dialog.locator(".ws-msg").last).to_contain_text("Fixed it over there.")
+    expect(page.locator("#ws-viewer-meta")).to_contain_text(
+        "It worked in this checkout; a resume goes on with its session, not the subagent,"
+        " in the checkout it was recorded in."
+    )
+    composer = page.locator("#ws-message-agent")
+    expect(composer).not_to_contain_text("no session was recorded here")
+    picked = composer.get_by_role("combobox", name="Resume")
+    expect(picked.locator("option")).to_have_count(1)
+    expect(picked.locator("option").first).to_contain_text(
+        "· Claude · Review the pull request · recorded in other"
+    )
+    send = dialog.get_by_role("button", name="Resume and send")
+    expect(send).to_be_enabled()
+    dialog.get_by_label("Message the agent").fill("did nuwan address this ?")
+    send.click()
+    expect(page.locator("#ws-message-status")).to_have_text(
+        "Resumed the session in w5:p2 of the workspace on /src/other and sent the message."
+    )
+    assert sent == [
+        {"key": str(checkout), "resume": FORK_PARENT, "text": "did nuwan address this ?"}
+    ]
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
 
 
 def test_a_row_listed_without_a_workspace_can_resume_its_session(page, site):
