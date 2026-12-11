@@ -333,7 +333,7 @@ def pages(server, request):
         for target in (workspaces.targets() if workspaces else [])
         if target.get("kind") in {None, "pr", "issue"} and isinstance(target.get("url"), str)
     }
-    rows = linked_rows(server)
+    rows, checkouts = linked_rows(server)
     wanted = [url for url in dict.fromkeys(urls) if ITEM.fullmatch(url)]
     latest = server.reviews.latest() if any("/pull/" in url for url in wanted) else {}
     found = {}
@@ -346,6 +346,7 @@ def pages(server, request):
         info = snapshot.get(section, {}).get(target["id"]) if target else None
         matches = (info or {}).get("matches", [])
         workspace = any(m.get("workspace_id") for m in matches)
+        review = latest.get(f"{owner}/{repo}#{number}".lower()) if kind == "pull" else None
         listed = rows.get(url.lower())
         if listed is None:
             # Without the workspace overview: this machine's verified checkouts.
@@ -360,6 +361,10 @@ def pages(server, request):
                 }
                 for m in matches
             ]
+        # The checkout the review ran in, even before GitHub links its branch to the PR.
+        reviewed = checkouts.get((review or {}).get("checkout"))
+        if reviewed and reviewed not in listed:
+            listed = [reviewed, *listed]
         # The PR's row in the dashboard, which also opens its workspace when it has one.
         # The dashboard finds the row by its own spelling of the URL.
         page = f"#{section}"
@@ -370,9 +375,7 @@ def pages(server, request):
         )
         found[url] = {
             "kind": "pr" if kind == "pull" else "issue",
-            "review": shown_review(latest.get(f"{owner}/{repo}#{number}".lower()))
-            if kind == "pull"
-            else None,
+            "review": shown_review(review),
             "head": target.get("head_sha") if target else None,
             "workspace": workspace,
             "workspaces": listed,
@@ -491,29 +494,37 @@ def shown_review(review):
 
 
 def linked_rows(server):
-    """The Workspaces tab's checkouts by the pull request or issue URL they are linked to
-    (lowercase), on this machine and on workers; {} without the workspace overview."""
+    """The Workspaces tab's checkouts, as ({PR or issue URL (lowercase): [rows]},
+    {path: row}), on this machine and on workers; empty without the workspace overview.
+
+    Reading them brings a due rescan forward, as the Workspaces tab does, so a checkout
+    made since appears on a later look without that tab being open.
+    """
     overview = getattr(server, "workspace_overview", None)
     if not overview:
-        return {}
-    found: dict[str, list] = {}
-    for row in overview.snapshot(start=False).get("workspaces", []):
+        return {}, {}
+    by_url: dict[str, list] = {}
+    by_path: dict[str, dict] = {}
+    for row in overview.snapshot().get("workspaces", []):
+        shown = {
+            "name": row.get("name"),
+            "branch": row.get("branch"),
+            "machine": row.get("machine_label"),
+            "status": row.get("agent_status"),
+            "collie": row.get("workspace_url"),
+            "dashboard": f"/?{urlencode({'workspace': row['key']})}#workspaces"
+            if row.get("key")
+            else None,
+        }
+        # Workers may share a home path; this machine's checkout wins.
+        if isinstance(row.get("path"), str) and (
+            not row.get("machine") or row["path"] not in by_path
+        ):
+            by_path[row["path"]] = shown
         for link in row.get("links") or []:
-            if not isinstance(link.get("url"), str):
-                continue
-            found.setdefault(link["url"].lower(), []).append(
-                {
-                    "name": row.get("name"),
-                    "branch": row.get("branch"),
-                    "machine": row.get("machine_label"),
-                    "status": row.get("agent_status"),
-                    "collie": row.get("workspace_url"),
-                    "dashboard": f"/?{urlencode({'workspace': row['key']})}#workspaces"
-                    if row.get("key")
-                    else None,
-                }
-            )
-    return found
+            if isinstance(link.get("url"), str):
+                by_url.setdefault(link["url"].lower(), []).append(shown)
+    return by_url, by_path
 
 
 def submit(server, request):

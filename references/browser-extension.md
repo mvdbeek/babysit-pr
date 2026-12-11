@@ -145,8 +145,11 @@ folders are found on the artefacts share, when the [artefacts experiment](artefa
 is configured and dufs runs with `--allow-search` (or `--allow-all`): one search for
 `pr-review-` per minute finds them all. Report links need the share; a report outside the
 shared folder shows its summary without a link. Linked checkouts are the Workspaces tab's
-rows; without the workspace overview, this machine's checkouts verified for the pull
-request.
+rows linked to the item, plus the row of the checkout a review ran in, which shows before
+GitHub links that checkout's branch to the pull request; without the workspace overview,
+this machine's checkouts verified for the pull request. Asking brings a due rescan of the
+Workspaces tab forward, at most one per five minutes as the tab itself does, so a new
+checkout appears on a later look without that tab being open.
 
 The page asks the extension's background for the items it shows, and the background asks
 the dashboard with the pairing token; the page never sees the token. Only this
