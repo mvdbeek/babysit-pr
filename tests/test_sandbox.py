@@ -24,6 +24,7 @@ import tomllib
 from pathlib import Path
 
 import agent_docker
+import agent_messages
 import claude_accounts
 import claude_runner
 import pr_supervisor
@@ -1391,6 +1392,43 @@ def test_wrapper_grants_only_a_rootless_docker_socket(checkout):
     for runtime, message in (("/var/run", "refusing the system"), (str(home), "no rootless")):
         env = environment(home, XDG_RUNTIME_DIR=runtime)
         assert message in refused(worktree, env, "--enable=docker", "--", "x")
+
+
+def test_a_worker_launch_can_be_restarted_with_its_grants(checkout):
+    worktree, _, home = checkout
+    (home / ".config" / "babysit-pr").mkdir(parents=True)
+    (home / ".config" / "babysit-pr" / "worker.json").write_text("{}")
+    account = home / "acct"
+    account.mkdir()
+    with tempfile.TemporaryDirectory(dir="/tmp") as runtime:
+        # Unix socket paths are short; tmp_path can exceed the limit on macOS.
+        path = Path(runtime) / "docker.sock"
+        server = socket.socket(socket.AF_UNIX)
+        try:
+            server.bind(str(path))
+            env = environment(home, XDG_RUNTIME_DIR=runtime, BABYSIT_REGISTER_SOCKET="/x")
+            argv = printed(
+                worktree,
+                env,
+                f"--claude-config-dir={account}",
+                f"--add-dirs={worktree}",
+                "--env-pass=BABYSIT_REGISTER_SOCKET",
+                "--enable=docker",
+                "--",
+                "claude",
+            )
+        finally:
+            server.close()
+    # Every variable this launcher sets, its scratch directory's included, is one a
+    # Docker or directory grant knows how to set again, or neither could restart it.
+    assert "UV_PROJECT_ENVIRONMENT" in dict(pairs(argv, "--setenv"))
+    procs = {"foreground_processes": [{"argv": argv}, {"argv": ["claude", "--resume", "s"]}]}
+    config, directories, options, features = agent_messages.worker_sandbox_options(
+        procs, "claude", "s"
+    )
+    assert config == str(account.resolve())
+    assert directories == [str(worktree)]
+    assert features == ("docker",)
 
 
 @pytest.fixture
