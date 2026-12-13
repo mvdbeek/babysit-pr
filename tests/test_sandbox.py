@@ -884,8 +884,7 @@ def test_wrapper_keeps_a_separate_cache_for_each_grant(checkout, docker_socket):
 
 
 CLAUDE_CODE = (
-    "settings.json CLAUDE.md agents commands hooks output-styles plugins rules session-env "
-    "skills workflows"
+    "settings.json CLAUDE.md agents commands hooks output-styles plugins rules skills workflows"
 ).split()
 CODEX_CODE = "config.toml hooks.json AGENTS.md AGENTS.override.md packages plugins prompts rules skills".split()
 
@@ -1018,6 +1017,11 @@ def test_wrapper_keeps_shell_snapshots_and_the_configuration_to_each_sandbox(che
     ):
         argv = printed(worktree, env, f"{option}={config}", "agent")
         assert argv[argv.index("--tmpfs", argv.index(str(config))) + 1] == str(config / snapshots)
+    # And its hooks' environment files, which Claude makes a directory for at every
+    # session start: writable, but only for this sandbox.
+    argv = printed(worktree, env, f"--claude-config-dir={config}", "agent")
+    assert str(config / "session-env") in tmpfs_targets(argv)
+    assert str(config / "session-env") not in [a for a, _ in pairs(argv, "--ro-bind")]
     # A grant holding the configuration could move it, read-only entries and all.
     outside = tmp_path / "accounts"
     (outside / "a").mkdir(parents=True)
