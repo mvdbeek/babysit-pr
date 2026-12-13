@@ -944,6 +944,11 @@ def worker_sandbox_options(procs, kind, session):
     binds = [argv[i + 2] for i in range(start, end - 2) if argv[i] in {"--bind", "--bind-fd"}]
     if not binds:
         raise ValueError("Cannot recover the sandbox's configuration; nothing was stopped")
+    # A Claude or Codex launch binds ~/.gemini, for agy, after its configuration. It is
+    # the launcher's own and protected, never a grant: it comes back on its own.
+    environment = dict(argv[i + 1 : i + 3] for i, word in enumerate(argv) if word == "--setenv")
+    gemini = f"{environment.get('HOME')}/.gemini"
+    binds = [binds[0], *(path for path in binds[1:] if path != gemini)]
     options = agent_docker.resume_options(agents[0]["argv"], kind, session)
     if any(
         word == "--permission-mode" or word.startswith("--permission-mode=") for word in options
