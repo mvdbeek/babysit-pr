@@ -1400,6 +1400,9 @@ def test_a_worker_launch_can_be_restarted_with_its_grants(checkout):
     (home / ".config" / "babysit-pr" / "worker.json").write_text("{}")
     account = home / "acct"
     account.mkdir()
+    # Where agy has run, the launch binds ~/.gemini too, which no grant may name.
+    gemini = home / ".gemini"
+    gemini.mkdir()
     with tempfile.TemporaryDirectory(dir="/tmp") as runtime:
         # Unix socket paths are short; tmp_path can exceed the limit on macOS.
         path = Path(runtime) / "docker.sock"
@@ -1422,6 +1425,7 @@ def test_a_worker_launch_can_be_restarted_with_its_grants(checkout):
     # Every variable this launcher sets, its scratch directory's included, is one a
     # Docker or directory grant knows how to set again, or neither could restart it.
     assert "UV_PROJECT_ENVIRONMENT" in dict(pairs(argv, "--setenv"))
+    assert (str(gemini), str(gemini)) in pairs(argv, "--bind")
     procs = {"foreground_processes": [{"argv": argv}, {"argv": ["claude", "--resume", "s"]}]}
     config, directories, options, features = agent_messages.worker_sandbox_options(
         procs, "claude", "s"
