@@ -440,8 +440,10 @@ if [[ $config_var == CLAUDE_CONFIG_DIR ]]; then
     [[ ! -L $config_dir/accounts ]] || die "refusing $config_dir/accounts, a link"
     argv+=(--tmpfs "$config_dir/accounts")
   fi
-  # Claude sources its shell snapshot before every Bash command: one per sandbox.
-  argv+=(--tmpfs "$config_dir/shell-snapshots")
+  # Claude sources its shell snapshot before every Bash command: one per sandbox. Its
+  # hooks' environment files too (session-env/<session>, made at every session start),
+  # so an agent can write its own and never the next launch's.
+  argv+=(--tmpfs "$config_dir/shell-snapshots" --tmpfs "$config_dir/session-env")
 elif [[ $config_var == CODEX_HOME ]]; then
   argv+=(--tmpfs "$config_dir/shell_snapshots")
 fi
@@ -607,7 +609,7 @@ read_only_code() {
 if [[ -n $config_var ]]; then
   if [[ $config_var == CLAUDE_CONFIG_DIR ]]; then
     read_only_code "$config_dir" settings.json CLAUDE.md agents commands hooks output-styles \
-      plugins rules session-env skills workflows
+      plugins rules skills workflows
   elif [[ $config_var == AGY_HOME ]]; then
     read_only_code "$config_dir" "${agy_code[@]}"
   else

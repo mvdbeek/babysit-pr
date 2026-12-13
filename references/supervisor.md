@@ -518,8 +518,7 @@ What a harness runs from its configuration directory is bound read-only on top o
 it in every launch, granted or not, so no agent leaves code there for the next
 launch of the same account: for Claude `settings.json` (hooks, status line, helper
 commands), `CLAUDE.md`, `agents`, `commands`, `hooks`, `output-styles`, `plugins`,
-`rules`, `session-env` (scripts Claude sources before Bash commands), `skills` and
-`workflows`; for Codex `config.toml`, `hooks.json`, `AGENTS.md`,
+`rules`, `skills` and `workflows`; for Codex `config.toml`, `hooks.json`, `AGENTS.md`,
 `AGENTS.override.md`, `packages`, `plugins`, `prompts`, `rules` and `skills`; for
 agy its global rules `GEMINI.md` and `AGENTS.md`, the same two in `config`, what it
 loads from `config` (`rules`, `skills`, `plugins`, `agents`, `workflows`,
@@ -543,7 +542,9 @@ it constantly, and any agent of the account can add MCP servers to it: a launch
 with `--enable=docker` and a Claude configuration must run `claude` itself, which
 babysit-bwrap gives `--strict-mcp-config`, so it starts no MCP servers at all.
 Each sandbox gets its own empty shell snapshot directory (Claude's
-`shell-snapshots`, Codex's `shell_snapshots`, sourced before every command), an
+`shell-snapshots`, Codex's `shell_snapshots`, sourced before every command) and,
+for Claude, its own empty `session-env` (the environment files its hooks write at
+every session start, also sourced before every Bash command), an
 `--add-dirs` grant that holds, equals or lies inside the configuration directory
 is refused (it could move the directory, read-only entries and all), and a link
 at the default account's `accounts` is refused. The wrapper
