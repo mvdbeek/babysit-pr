@@ -965,6 +965,14 @@ The gear in the header opens **Settings**, kept with the watcher in
 sees the same ones. Nothing here changes a running agent; the next task started from
 the page uses them.
 
+**Use Codex** is on by default. Turned off, nothing the dashboard or the watcher does
+starts Codex: every agent choice leaves it out, a launch that asks for it (a waiting one
+or a sub-task too) is refused, its cron jobs are skipped, and a watch whose session is
+Codex's is blocked at its next repair; release it again once Codex is back on.
+Claude reviews meanwhile, and the usage reading and update notice leave Codex out.
+Running Codex agents keep running, and their sessions can still be read, messaged and
+resumed. `wt --codex` in a terminal of your own is not affected.
+
 **Main reviewer** is the agent a review starts with: Codex, or Claude. A card on
 Needs you whose review is requested offers that agent's **Review pull request** and
 the other agent's **Review with …**, so a second opinion is one press away. Any

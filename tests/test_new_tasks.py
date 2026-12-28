@@ -2,6 +2,7 @@
 
 import json
 
+import dashboard_settings
 import pr_workspaces as pw
 import pytest
 from test_pr_workspaces import (  # noqa: F401 (fixture)
@@ -794,3 +795,17 @@ def test_a_directory_that_went_away_fails_its_task(local, tmp_path):  # noqa: F8
         pw.directory_checkout = original
     assert op["status"] == "failed" and "is not the top of a Git checkout" in op["message"]
     assert not json.loads(state.read_text())["agents"]
+
+
+def test_codex_starts_nowhere_while_it_is_off(local):  # noqa: F811
+    manager, *_ = local
+    dashboard_settings.save(manager.home, {"codex_enabled": False})
+    asked = request(manager, name="explore")
+    with pytest.raises(ValueError, match="Codex is turned off"):
+        manager.new_task(asked)
+    del asked["agent"]  # Codex is what a launch naming no agent starts.
+    with pytest.raises(ValueError, match="Codex is turned off"):
+        manager.new_task(asked)
+    assert manager.snapshot()["new"] == {}
+    dashboard_settings.save(manager.home, {"codex_enabled": True})
+    assert manager.new_task(asked)["operation"]["agent"] == "codex"

@@ -1418,6 +1418,8 @@ class Handler(BaseHTTPRequestHandler):
             if action == "codex-update":
                 if not self.server.codex_updates:
                     raise ValueError("Codex update checks are not enabled")
+                if not dashboard_settings.codex_enabled(self.server.home):
+                    raise ValueError(dashboard_settings.CODEX_OFF)
                 self.server.codex_updates.update()
                 self.send_json(200, self.server.codex_updates.snapshot())
                 return
@@ -1875,6 +1877,7 @@ class Handler(BaseHTTPRequestHandler):
                     200,
                     self.server.codex_updates.snapshot()
                     if self.server.codex_updates
+                    and dashboard_settings.codex_enabled(self.server.home)
                     else {"available": False, "update": None},
                 )
             elif route.path == "/api/notification-preferences":

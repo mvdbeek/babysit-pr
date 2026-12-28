@@ -5,6 +5,7 @@ import json
 import time
 
 import dashboard
+import dashboard_settings
 import gh_pr_watch as watch
 import pr_supervisor as supervisor
 import pytest
@@ -242,3 +243,18 @@ def test_real_guardian_receives_only_approved_feedback(harness):
     finally:
         proc.terminate()
         proc.wait(timeout=5)
+
+
+def test_a_codex_repair_blocks_its_watch_while_codex_is_off(tmp_path, monkeypatch):
+    db = supervisor.open_db(tmp_path)
+    j = approve(db, feedback_job())
+    started = []
+    monkeypatch.setattr(supervisor.subprocess, "Popen", lambda *a, **k: started.append(a))
+    dashboard_settings.save(tmp_path, {"codex_enabled": False})
+    supervisor.start_repair(db, tmp_path, j)
+    saved = supervisor.get_job(db, j["id"])
+    assert saved["status"] == "blocked" and "turned off" in saved["summary"]
+    # No attempt is spent, and the approved feedback waits for the watch to be resumed.
+    assert not started and saved["attempts"] == j["attempts"] == 0
+    assert supervisor.approved_feedback(saved)
+    db.close()

@@ -31,6 +31,7 @@ import uuid
 from pathlib import Path
 
 import claude_accounts
+import dashboard_settings
 import herdr_handoff as handoff
 import home_sync
 import machines
@@ -171,8 +172,7 @@ def other_git_dirs(job):
 def validate_settings(request, home, machine=None):
     """The agent, its options and the prompt; a worker's Claude account is checked there."""
     agent = request.get("agent")
-    if agent not in workspace_agents.AGENTS:
-        raise ValueError(workspace_agents.UNKNOWN_AGENT)
+    workspace_agents.require_launchable(agent, home)
     settings = {key: request.get(key) or "" for key in ("model", "effort", "claude_account")}
     if not all(isinstance(value, str) for value in settings.values()):
         raise ValueError("Invalid agent settings")
@@ -439,6 +439,8 @@ def start(job, run_id, home, src):
     The worker's skills and home files are brought to this machine's first
     (``skill_sync``, ``home_sync``).
     """
+    if job["agent"] == "codex" and not dashboard_settings.codex_enabled(home):
+        raise Busy(dashboard_settings.CODEX_OFF)  # A skipped run, not a failed one.
     machine = machines.resolve(home, job["machine"], placing=True) if job.get("machine") else None
     if machine is None:
         return started(job, run_id, home, src, None)

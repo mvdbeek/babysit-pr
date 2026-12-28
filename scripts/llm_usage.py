@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 import claude_accounts
+import dashboard_settings
 import sentry_llm
 
 SNAPSHOT = "llm-usage.json"
@@ -46,9 +47,12 @@ def read_json(path):
     return value if isinstance(value, dict) else None
 
 
-def accounts():
-    """Every login a task can be sent to: Codex, then each Claude configuration."""
-    found = [{"id": "codex", "agent": "codex", "account": None, "label": "Codex"}]
+def accounts(codex=True):
+    """Every login a task can be sent to: Codex unless it is off, then each Claude
+    configuration."""
+    found = []
+    if codex:
+        found.append({"id": "codex", "agent": "codex", "account": None, "label": "Codex"})
     for entry in claude_accounts.choices():
         found.append(
             {
@@ -73,11 +77,11 @@ def read_account(account, reader=sentry_llm.usage_reading):
     )
 
 
-def take_readings(previous, now, reader=sentry_llm.usage_reading):
+def take_readings(previous, now, reader=sentry_llm.usage_reading, codex=True):
     """Read every account; a failure keeps that account's last windows."""
     earlier = {a.get("id"): a for a in (previous or {}).get("accounts", []) if isinstance(a, dict)}
     result = []
-    for account in accounts():
+    for account in accounts(codex):
         try:
             windows, why = read_account(account, reader)
         except Exception as exc:  # One unreadable login must not hide the others.
@@ -141,9 +145,11 @@ def present(home, now=None, reader="offline"):
     """The dashboard's view: each account's remaining quota and the best account."""
     now = time.time() if now is None else now
     snapshot = read_json(Path(home) / SNAPSHOT) or {}
+    # A reading taken before Codex was turned off may still hold it.
+    agents = ("codex", "claude") if dashboard_settings.codex_enabled(home) else ("claude",)
     shown = []
     for account in snapshot.get("accounts", []):
-        if not isinstance(account, dict) or account.get("agent") not in ("codex", "claude"):
+        if not isinstance(account, dict) or account.get("agent") not in agents:
             continue
         windows = [
             {**w, "used_percent": 0.0} if reset_passed(w, now) else w
@@ -213,7 +219,8 @@ class Worker:
     def refresh(self, now):
         try:
             previous = read_json(self.home / SNAPSHOT)
-            value = take_readings(previous, now, self.reader)
+            codex = dashboard_settings.codex_enabled(self.home)
+            value = take_readings(previous, now, self.reader, codex)
             sentry_llm.write_private(self.home / SNAPSHOT, value)
         except Exception as exc:
             self.error = f"{type(exc).__name__}: {exc}"

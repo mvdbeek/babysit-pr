@@ -7,6 +7,7 @@ import time
 
 import claude_accounts
 import dashboard
+import dashboard_settings
 import llm_usage
 import pytest
 
@@ -222,3 +223,20 @@ def test_dashboard_requests_and_serves_usage(tmp_path):
     assert body["accounts"][0]["left_percent"] == 75.0
     wanted = json.loads((tmp_path / llm_usage.REQUEST).read_text())["wanted_at"]
     assert json.loads((tmp_path / llm_usage.REFRESH).read_text())["refresh_at"] == wanted
+
+
+def test_codex_is_neither_read_nor_shown_while_it_is_off(tmp_path, stores):
+    entry = {"id": "codex", "agent": "codex", "windows": [window("five_hour", 1.0)]}
+    (tmp_path / llm_usage.SNAPSHOT).write_text(json.dumps({"accounts": [entry]}))
+    assert llm_usage.present(tmp_path)["best"] == "codex"
+    dashboard_settings.save(tmp_path, {"codex_enabled": False})
+    # The reading taken before the switch is dropped at once.
+    assert llm_usage.present(tmp_path)["accounts"] == []
+    reads = []
+
+    def reader(agent, config_env=False):
+        reads.append(agent)
+        return [], None
+
+    llm_usage.Worker(tmp_path, reader).refresh(1000.0)
+    assert reads == ["claude", "claude"]

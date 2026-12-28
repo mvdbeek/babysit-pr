@@ -1,5 +1,5 @@
-"""The settings the page keeps with the watcher: task prompts, the main reviewer and how
-many agents this machine takes before Auto prefers a worker."""
+"""The settings the page keeps with the watcher: task prompts, the main reviewer, whether
+Codex is used and how many agents this machine takes before Auto prefers a worker."""
 
 import json
 from pathlib import Path
@@ -13,6 +13,7 @@ def test_a_home_without_a_file_has_no_prompts_and_a_main_reviewer(tmp_path):
         "task_prompts": {},
         "reviewer": "codex",
         "local_max_agents": 20,
+        "codex_enabled": True,
     }
 
 
@@ -34,14 +35,32 @@ def test_the_main_reviewer_is_saved_on_its_own(tmp_path):
         "task_prompts": {"issue": "Resolve {url}."},
         "reviewer": "claude",
         "local_max_agents": 20,
+        "codex_enabled": True,
     }
     assert settings.save(tmp_path, {"reviewer": "codex"})["reviewer"] == "codex"
+
+
+def test_claude_reviews_while_codex_is_off_and_the_saved_reviewer_returns_with_it(tmp_path):
+    off = settings.save(tmp_path, {"codex_enabled": False})
+    assert off["codex_enabled"] is False and off["reviewer"] == "claude"
+    assert settings.settings(tmp_path) == off and not settings.codex_enabled(tmp_path)
+    with pytest.raises(ValueError, match="turned off"):
+        settings.save(tmp_path, {"reviewer": "codex"})
+    # Saving something else meanwhile does not make Claude the saved reviewer.
+    assert settings.save(tmp_path, {"local_max_agents": 5})["reviewer"] == "claude"
+    on = settings.save(tmp_path, {"codex_enabled": True})
+    assert on["codex_enabled"] is True and on["reviewer"] == "codex"
 
 
 def test_this_machines_capacity_is_saved_on_its_own(tmp_path):
     settings.save(tmp_path, {"reviewer": "claude"})
     saved = settings.save(tmp_path, {"local_max_agents": 12})
-    assert saved == {"task_prompts": {}, "reviewer": "claude", "local_max_agents": 12}
+    assert saved == {
+        "task_prompts": {},
+        "reviewer": "claude",
+        "local_max_agents": 12,
+        "codex_enabled": True,
+    }
     assert settings.settings(tmp_path)["local_max_agents"] == 12
     limit = settings.LOCAL_MAX_AGENTS_LIMIT
     assert settings.save(tmp_path, {"local_max_agents": limit})["local_max_agents"] == limit
@@ -64,6 +83,8 @@ def test_this_machines_capacity_is_saved_on_its_own(tmp_path):
         ({"local_max_agents": 4.0}, "whole number"),
         ({"local_max_agents": True}, "whole number"),
         ({"local_max_agents": "8"}, "whole number"),
+        ({"codex_enabled": "no"}, "true or false"),
+        ({"codex_enabled": False, "reviewer": "claude"}, "one setting"),
         ({"task": "ci", "prompt": "{url}", "agent": "codex"}, "Unknown setting"),
         ("reviewer", "Unknown setting"),
     ],
@@ -89,6 +110,7 @@ def test_a_hand_edited_file_keeps_only_what_the_page_can_use(tmp_path):
         "task_prompts": {"prReview": "Review {url}."},
         "reviewer": "codex",
         "local_max_agents": 20,
+        "codex_enabled": True,
     }
     # Saving beside it writes back only the understood settings.
     settings.save(tmp_path, {"reviewer": "claude"})
@@ -96,6 +118,7 @@ def test_a_hand_edited_file_keeps_only_what_the_page_can_use(tmp_path):
         "task_prompts": {"prReview": "Review {url}."},
         "reviewer": "claude",
         "local_max_agents": 20,
+        "codex_enabled": True,
     }
 
 
