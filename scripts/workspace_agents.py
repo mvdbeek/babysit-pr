@@ -11,6 +11,7 @@ from pathlib import Path
 
 import agy_cli
 import claude_accounts
+import dashboard_settings
 
 # The agents a workspace can start, and how the dashboard names them.
 AGENTS = ("codex", "claude", "agy")
@@ -262,6 +263,14 @@ def catalog(home=None):
             "efforts": [e for e in EFFORTS if e in agy_cli.EFFORTS],
         },
     }
+
+
+def require_launchable(agent, home):
+    """Refuse a launch of an unknown agent, or of Codex while Settings has it off."""
+    if agent not in AGENTS:
+        raise ValueError(UNKNOWN_AGENT)
+    if agent == "codex" and not dashboard_settings.codex_enabled(home):
+        raise ValueError(dashboard_settings.CODEX_OFF)
 
 
 def validate(agent, model, effort, home=None):

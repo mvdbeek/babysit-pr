@@ -7,6 +7,7 @@ from pathlib import Path
 
 import cron_agents
 import cron_jobs
+import dashboard_settings
 import pytest
 import sandbox
 import workspace_exit
@@ -762,3 +763,15 @@ def test_shell_runs_are_unaffected_by_agent_support(setup):
         cron_jobs.validate({"name": "x", "command": "true", "schedule": {"every": 60}})["kind"]
         == "shell"
     )
+
+
+def test_a_codex_job_is_skipped_while_codex_is_off(setup):
+    jobs, manager, _, state = setup
+    saved = jobs.save(request(manager))
+    dashboard_settings.save(manager.home, {"codex_enabled": False})
+    jobs.run_now(saved["id"])
+    run = settle(jobs, saved["id"])
+    assert run["status"] == "skipped" and "turned off" in run["message"]
+    assert not herdr_state(state).get("agents")
+    with pytest.raises(ValueError, match="turned off"):
+        jobs.save(request(manager, name="Another"))

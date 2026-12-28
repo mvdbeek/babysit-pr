@@ -16,6 +16,7 @@ import agent_messages
 import agent_reviews
 import browser_extension
 import dashboard
+import dashboard_settings
 import pr_questions
 import pytest
 from playwright.sync_api import expect
@@ -48,7 +49,8 @@ class FakeWorkspaces:
             "watches": {},
             "new": self.operations,
             "agent_choices": {
-                "codex": {"models": [{"id": "fixture", "efforts": ["high"]}], "efforts": ["high"]}
+                "codex": {"models": [{"id": "fixture", "efforts": ["high"]}], "efforts": ["high"]},
+                "claude": {"accounts": [], "models": [], "efforts": []},
             },
             "error": None,
             "refreshing": False,
@@ -569,6 +571,17 @@ def draft_page(context, worker, client, source):
 
 
 @pytest.mark.browser
+def test_the_composer_leaves_out_codex_while_it_is_off(extension_browser, extension_server):
+    context, worker, client, _ = extension_browser
+    dashboard_settings.save(extension_server.home, {"codex_enabled": False})
+    source = {"url": "https://github.com/test/repo/blob/main/file.py", "title": "file.py"}
+    page = draft_page(context, worker, client, source)
+    expect(page.locator("#destination-summary")).to_contain_text("test/repo · claude")
+    expect(page.locator("#agent")).to_have_value("claude")
+    expect(page.locator('#agent option[value="codex"]')).to_be_disabled()
+
+
+@pytest.mark.browser
 def test_page_inference_and_remembered_settings(extension_browser, extension_server, monkeypatch):
     context, worker, client, _ = extension_browser
     monkeypatch.setattr(
@@ -1015,6 +1028,19 @@ def test_handle_issue_outside_the_overview_starts_a_task_in_a_local_clone(
     ):
         assert "error" in request(extension_server, "/api/extension", invalid, headers)[1]
     assert len(manager.calls) == 1
+
+
+def test_the_extension_starts_claude_while_codex_is_off(extension_server):
+    headers = pair(extension_server)
+    dashboard_settings.save(extension_server.home, {"codex_enabled": False})
+    context = request(extension_server, "/api/extension", {"action": "context"}, headers)[1]
+    assert set(context["agent_choices"]) == {"claude"}
+    for asked in (
+        handle("https://github.com/test/repo/issues/9"),
+        review("https://github.com/test/repo/pull/9"),
+    ):
+        assert request(extension_server, "/api/extension", asked, headers)[0] == 200
+    assert [call["agent"] for call in extension_server.workspaces.calls] == ["claude", "claude"]
 
 
 def review(url, **extra):

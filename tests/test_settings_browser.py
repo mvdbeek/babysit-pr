@@ -110,6 +110,36 @@ def test_the_main_reviewer_is_saved_as_it_is_chosen(page: Page, dashboard_site):
     assert json.loads((home / "dashboard-settings.json").read_text())["reviewer"] == "claude"
 
 
+def test_codex_turned_off_leaves_every_agent_choice(page: Page, dashboard_site, workspace_routes):
+    url, home = dashboard_site
+    workspace_routes[0]["matches"] = []
+    page.goto(url + "/#prs")
+    dialog = open_settings(page)
+    codex = dialog.get_by_role("checkbox", name="Use Codex")
+    expect(codex).to_be_checked()
+    # The quota and the update notice are asked for again, without Codex.
+    with page.expect_request("**/api/llm-usage?refresh=1"), page.expect_request("**/codex-update"):
+        codex.uncheck()
+    expect(dialog.locator("#settings-auto-status")).to_have_text("Saved.")
+    expect(dialog.locator("#settings-reviewer")).to_have_value("claude")
+    expect(dialog.locator("#settings-reviewer option")).to_have_text(["Claude"])
+    expect(dialog.locator("#settings-reviewer-note")).to_have_text(
+        "Review pull request starts Claude."
+    )
+    assert json.loads((home / "dashboard-settings.json").read_text())["codex_enabled"] is False
+    page.reload()
+    page.locator("#pr-list tr").first.get_by_role("button", name="Handle failing tests").click()
+    agent = page.locator("#workspace-agent")
+    expect(agent).to_have_value("claude")
+    expect(agent.locator("option")).to_have_count(2)
+    expect(agent.locator('option[value="codex"]')).to_have_count(0)
+    page.keyboard.press("Escape")
+    dialog = open_settings(page)
+    dialog.get_by_role("checkbox", name="Use Codex").check()
+    # The reviewer chosen before the switch returns with it.
+    expect(dialog.locator("#settings-reviewer")).to_have_value("codex")
+
+
 def test_settings_that_cannot_be_read_leave_the_pages_own_wording(page: Page, dashboard_site):
     url, _ = dashboard_site
     page.goto(url)

@@ -1,5 +1,6 @@
-"""Page settings the dashboard keeps for the person: task prompts, the main reviewer, and
-how many agents this machine takes before Auto places launches on workers.
+"""Page settings the dashboard keeps for the person: task prompts, the main reviewer,
+whether Codex is used, and how many agents this machine takes before Auto places launches
+on workers.
 
 The task a Handle button prefills, and which agent a review starts with, used to be
 fixed in the page's code: changing a word meant editing a file in the checkout, which
@@ -34,6 +35,7 @@ DEFAULT_PROMPTS = {
     "fix, and run the appropriate tests. Summarize the changes and validation.",
 }
 DEFAULT_REVIEWER = "codex"
+CODEX_OFF = "Codex is turned off in the dashboard's Settings"
 # Agents this machine runs before Auto prefers a worker; it still takes a launch no
 # worker can. Only matters with a machine registry.
 DEFAULT_LOCAL_MAX_AGENTS = 20
@@ -56,9 +58,8 @@ def local_max_agents(value):
     return type(value) is int and 1 <= value <= LOCAL_MAX_AGENTS_LIMIT
 
 
-def settings(home):
-    """``{"task_prompts": {task: text}, "reviewer": agent, "local_max_agents": n}``;
-    unknown or malformed entries dropped."""
+def understood(home):
+    """The saved settings, each missing, unknown or malformed one replaced by its default."""
     value = stored(home)
     prompts = value.get("task_prompts")
     if not isinstance(prompts, dict):
@@ -73,7 +74,23 @@ def settings(home):
         },
         "reviewer": reviewer if reviewer in AGENTS else DEFAULT_REVIEWER,
         "local_max_agents": capacity if local_max_agents(capacity) else DEFAULT_LOCAL_MAX_AGENTS,
+        "codex_enabled": value.get("codex_enabled") is not False,
     }
+
+
+def in_force(value):
+    """While Codex is off Claude reviews; the saved reviewer returns with Codex."""
+    return value if value["codex_enabled"] else {**value, "reviewer": "claude"}
+
+
+def settings(home):
+    """``{"task_prompts": {task: text}, "reviewer": agent, "local_max_agents": n,
+    "codex_enabled": bool}``, as they apply now."""
+    return in_force(understood(home))
+
+
+def codex_enabled(home):
+    return understood(home)["codex_enabled"]
 
 
 def task_prompt(home, task, url):
@@ -89,15 +106,20 @@ def save(home, request):
     restores the page's own. ``{"reviewer": agent}`` sets which agent a review starts
     with, the other one being offered as a second opinion. ``{"local_max_agents": n}``
     sets how many agents this machine runs before Auto prefers a worker.
+    ``{"codex_enabled": bool}`` sets whether babysit starts Codex at all.
     """
-    changes = {"task", "reviewer", "local_max_agents"}
+    changes = {"task", "reviewer", "local_max_agents", "codex_enabled"}
     if not isinstance(request, dict) or set(request) - {*changes, "prompt"}:
         raise ValueError("Unknown setting")
     if len(changes & set(request)) != 1:
         raise ValueError("Change one setting at a time")
     with _lock:
-        value = settings(home)
-        if "local_max_agents" in request:
+        value = understood(home)
+        if "codex_enabled" in request:
+            if not isinstance(request["codex_enabled"], bool):
+                raise ValueError("Expected codex_enabled to be true or false")
+            value["codex_enabled"] = request["codex_enabled"]
+        elif "local_max_agents" in request:
             if not local_max_agents(request["local_max_agents"]):
                 raise ValueError(
                     f"Choose a whole number of agents from 1 to {LOCAL_MAX_AGENTS_LIMIT}"
@@ -106,6 +128,8 @@ def save(home, request):
         elif "reviewer" in request:
             if request["reviewer"] not in AGENTS:
                 raise ValueError("Choose Codex or Claude as the main reviewer")
+            if request["reviewer"] == "codex" and not value["codex_enabled"]:
+                raise ValueError(CODEX_OFF)
             value["reviewer"] = request["reviewer"]
         else:
             task, prompt = request["task"], request.get("prompt", "")
@@ -122,7 +146,7 @@ def save(home, request):
             else:
                 value["task_prompts"][task] = prompt
         write(home, value)
-    return value
+    return in_force(value)
 
 
 def write(home, value):

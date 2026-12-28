@@ -166,6 +166,7 @@
     if (pressedOnBackdrop && onBackdrop(event)) dialog.close();
     pressedOnBackdrop = false;
   });
+  window.addEventListener("codex-toggled", () => void load(true));
   window.dashboardUsage = { account, best, load };
   setInterval(() => {
     if (!document.hidden) void load();

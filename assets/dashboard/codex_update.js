@@ -62,5 +62,6 @@
       button.disabled = false;
     }
   });
+  window.addEventListener("codex-toggled", () => void load());
   void load();
 })();

@@ -817,7 +817,12 @@ def test_settings_start_empty_and_keep_what_was_saved(serve, tmp_path):
     server = serve()
     status, _, body = get(server, "/api/settings")
     assert status == 200
-    assert json.loads(body) == {"task_prompts": {}, "reviewer": "codex", "local_max_agents": 20}
+    assert json.loads(body) == {
+        "task_prompts": {},
+        "reviewer": "codex",
+        "local_max_agents": 20,
+        "codex_enabled": True,
+    }
     status, _, body = post_settings(server, {"task": "prReview", "prompt": "Read {url}."})
     assert status == 200
     assert json.loads(body)["task_prompts"] == {"prReview": "Read {url}."}
@@ -828,8 +833,31 @@ def test_settings_start_empty_and_keep_what_was_saved(serve, tmp_path):
         "task_prompts": {"prReview": "Read {url}."},
         "reviewer": "claude",
         "local_max_agents": 9,
+        "codex_enabled": True,
     }
     assert json.loads((tmp_path / "dashboard-settings.json").read_text())["reviewer"] == "claude"
+
+
+def test_codex_updates_are_neither_checked_nor_installed_while_codex_is_off(serve):
+    class Updates:
+        def snapshot(self):
+            raise AssertionError("checked")
+
+        update = snapshot
+
+    server = serve()
+    server.codex_updates = Updates()
+    post_settings(server, {"codex_enabled": False})
+    status, _, body = get(server, "/api/codex-update")
+    assert status == 200 and json.loads(body) == {"available": False, "update": None}
+    status, _, body = get(
+        server,
+        "/api/codex-update",
+        {"X-Babysit-Action": "codex-update", "Content-Type": "application/json"},
+        method="POST",
+        body=b"{}",
+    )
+    assert status == 400 and "turned off" in json.loads(body)["error"]
 
 
 def test_a_prompt_without_a_link_is_refused_and_nothing_is_stored(serve, tmp_path):

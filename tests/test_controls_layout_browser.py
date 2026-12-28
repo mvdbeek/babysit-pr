@@ -271,6 +271,7 @@ def test_prompt_save_preserves_edits_made_during_the_request(page, dashboard_sit
             "task_prompts": {"prReview": "Review {url} with the first instructions."},
             "reviewer": "codex",
             "local_max_agents": 20,
+            "codex_enabled": True,
         }
     )
     expect(page.locator("#settings-save")).to_be_enabled()

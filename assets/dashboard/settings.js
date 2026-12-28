@@ -2,8 +2,9 @@
 // What the page prefills and who reviews: the task behind each Handle button, and the
 // agent a review starts with. Both used to be fixed in this file, so changing a word
 // meant editing the checkout; they are kept with the watcher instead, where a phone on
-// the tailnet can change them and every device sees the same ones. With workers
-// registered, also how many agents this machine takes before Auto places elsewhere.
+// the tailnet can change them and every device sees the same ones. Codex can be turned
+// off here too, which leaves it out of every agent choice. With workers registered, also
+// how many agents this machine takes before Auto places elsewhere.
 (() => {
   const byId = (id) => document.getElementById(`settings-${id}`);
   const dialog = byId("dialog");
@@ -36,7 +37,7 @@
   ];
   const DEFAULTS = Object.fromEntries(TASKS.map((task) => [task.id, task.prompt]));
   // Until the saved settings arrive, and when they cannot be read, the page's own.
-  let saved = { task_prompts: {}, reviewer: "codex", local_max_agents: 20 };
+  let saved = { task_prompts: {}, reviewer: "codex", local_max_agents: 20, codex_enabled: true };
   let chosen = TASKS[0].id;
   // What was last written into the box. While it still holds that, a refresh may
   // replace it; once something else is in it, the person is typing and it stands.
@@ -50,13 +51,22 @@
   function status(text) {
     byId("status").textContent = text;
   }
+  function accept(value) {
+    const toggled = value.codex_enabled !== saved.codex_enabled;
+    saved = value;
+    window.dispatchEvent(new CustomEvent("settings-updated"));
+    // Its quota and update notice come from the server, which leaves them out while off.
+    if (toggled) window.dispatchEvent(new CustomEvent("codex-toggled"));
+    return value;
+  }
+  function offers(agent) {
+    return agent !== "codex" || saved.codex_enabled;
+  }
   async function load() {
     const response = await fetch("/api/settings", { cache: "no-store" });
     const value = await response.json();
     if (!response.ok) throw Error(value.error || `HTTP ${response.status}`);
-    saved = value;
-    window.dispatchEvent(new CustomEvent("settings-updated"));
-    return value;
+    return accept(value);
   }
   async function send(body) {
     const response = await fetch("/api/settings", {
@@ -66,14 +76,13 @@
     });
     const value = await response.json();
     if (!response.ok) throw Error(value.error || `HTTP ${response.status}`);
-    saved = value;
-    window.dispatchEvent(new CustomEvent("settings-updated"));
-    return value;
+    return accept(value);
   }
   function renderReviewer() {
     const select = byId("reviewer");
     select.replaceChildren();
     for (const [agent, name] of Object.entries(NAMES)) {
+      if (!offers(agent)) continue;
       const option = document.createElement("option");
       option.value = agent;
       option.textContent = name;
@@ -83,8 +92,11 @@
     // Refresh a searchable control if this field uses one.
     window.dashboardAgents?.sync(select);
     byId("reviewer-note").textContent =
-      `Review pull request starts ${NAMES[saved.reviewer]}. A card that needs you also ` +
-      `offers the same review from ${NAMES[other()]}.`;
+      `Review pull request starts ${NAMES[saved.reviewer]}.` +
+      (other() ? ` A card that needs you also offers the same review from ${NAMES[other()]}.` : "");
+  }
+  function renderCodex() {
+    byId("codex").checked = saved.codex_enabled;
   }
   function showPrompt() {
     byId("prompt").value = prompt(chosen);
@@ -123,6 +135,7 @@
     byId("capacity-note").hidden = machines.length < 2;
   }
   function render() {
+    renderCodex();
     renderReviewer();
     renderCapacity();
     renderTasks();
@@ -162,8 +175,9 @@
       promptState();
     }
   }
-  function other(agent) {
-    return (agent ?? saved.reviewer) === "codex" ? "claude" : "codex";
+  // The agent for a second review, or null when no other one is offered.
+  function other() {
+    return Object.keys(NAMES).find((agent) => agent !== saved.reviewer && offers(agent)) ?? null;
   }
   byId("task").onchange = (event) => {
     if (dirty() && !confirm("Discard the unsaved prompt?")) {
@@ -179,6 +193,21 @@
   };
   byId("save").onclick = () => void savePrompt(byId("prompt").value);
   byId("reset").onclick = () => void savePrompt("");
+  byId("codex").onchange = async (event) => {
+    const box = event.target;
+    box.disabled = true;
+    autoStatus("Saving…");
+    try {
+      await send({ codex_enabled: box.checked });
+      autoStatus("Saved.");
+    } catch (error) {
+      autoStatus(`Could not save: ${error.message}`);
+    } finally {
+      renderCodex();
+      renderReviewer();
+      box.disabled = false;
+    }
+  };
   byId("reviewer").onchange = async (event) => {
     const select = event.target;
     select.disabled = true;
@@ -265,6 +294,8 @@
     prompt: (id, url = URL_TOKEN) => prompt(id).replaceAll(URL_TOKEN, url),
     reviewer: () => saved.reviewer,
     other,
+    // Whether a launch may start `agent`: not Codex while it is turned off.
+    offers,
     name: (agent) => NAMES[agent] ?? agent,
   };
   void load().catch(() => {

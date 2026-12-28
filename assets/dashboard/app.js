@@ -2877,7 +2877,7 @@ function agentFields({
   const usage = window.dashboardUsage;
   const agent = el("select");
   agent.id = "workspace-agent";
-  for (const value of Object.keys(AGENT_NAMES)) {
+  for (const value of Object.keys(AGENT_NAMES).filter(window.dashboardSettings.offers)) {
     const option = el("option", agentName(value));
     option.value = value;
     agent.append(option);
@@ -3044,7 +3044,8 @@ function agentFields({
   function applyUsage() {
     if (!personChose && !settled) {
       const best = usage?.best();
-      if (best) agent.value = best.agent;
+      // A reading from before Codex was turned off may still name it.
+      if (best && window.dashboardSettings.offers(best.agent)) agent.value = best.agent;
       settled = Boolean(best);
       updateModels();
     }
@@ -3932,7 +3933,12 @@ async function newTaskDialog(prefill = {}, fromLink = false) {
         ),
       );
     if (prefill.handoff) {
-      agent.value = prefill.handoff.agent === "claude" ? "codex" : "claude";
+      agent.value =
+        prefill.handoff.agent !== "claude"
+          ? "claude"
+          : window.dashboardSettings.offers("codex")
+            ? "codex"
+            : "agy";
       agent.dispatchEvent(new Event("change"));
       directoryFields.append(
         el(

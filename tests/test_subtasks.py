@@ -19,6 +19,7 @@ from pathlib import Path
 
 import agent_messages
 import dashboard
+import dashboard_settings
 import pr_supervisor as supervisor
 import pr_workspaces as pw
 import pytest
@@ -818,3 +819,11 @@ def test_follow_up_rechecks_the_session_before_delivery(remote, monkeypatch):  #
     with pytest.raises(ValueError, match="session changed"):
         manager.follow_up(op["pr"], "No", op["parent"])
     assert not json.loads(state.read_text()).get("prompts")
+
+
+def test_a_codex_sub_task_is_refused_while_codex_is_off(local):  # noqa: F811
+    manager, *_ = local
+    dashboard_settings.save(manager.home, {"codex_enabled": False})
+    with pytest.raises(ValueError, match="Codex is turned off"):
+        manager.subtask(launch(), parent())
+    assert manager.snapshot()["new"] == {}

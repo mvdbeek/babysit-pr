@@ -24,6 +24,7 @@ from typing import Any
 import agy_cli
 import claude_runner
 import dashboard_auth
+import dashboard_settings
 import gh_pr_watch as watch
 import github_cli
 import llm_usage
@@ -828,6 +829,10 @@ def run_repair(home, job_id, attempt):
 
 
 def start_repair(db, home, job):
+    if job.get("agent", "codex") == "codex" and not dashboard_settings.codex_enabled(home):
+        job.update(status="blocked", summary=dashboard_settings.CODEX_OFF)
+        save_job(db, job)
+        return
     if job.get("pane"):
         import pane_runner
 

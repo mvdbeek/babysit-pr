@@ -84,7 +84,13 @@ function settings() {
   const saved = draft.fields || {};
   const want = (field) =>
     manual.has(field) ? (saved[field] ?? $(field).value) : (remembered[field] ?? "");
+  // The dashboard leaves out an agent turned off in its Settings.
+  const offered = context?.agent_choices;
+  for (const option of $("agent").options)
+    option.disabled = Boolean(offered) && !offered[option.value];
   select("agent", want("agent") || "codex");
+  if ($("agent").selectedOptions[0]?.disabled)
+    $("agent").value = [...$("agent").options].find((option) => !option.disabled)?.value ?? "";
   const choices = context?.agent_choices?.[$("agent").value];
   options(
     "model",

@@ -237,7 +237,12 @@ class Extension:
             agents, agents_error = self.agents(workspaces, snapshot, workspaces.targets())
             return {
                 "repos": workspaces.local_repositories(everything=True)["repos"],
-                "agent_choices": snapshot["agent_choices"],
+                # The composer offers the agents named here.
+                "agent_choices": {
+                    agent: choices
+                    for agent, choices in snapshot["agent_choices"].items()
+                    if agent != "codex" or dashboard_settings.codex_enabled(server.home)
+                },
                 "targets": targets,
                 "agents": agents,
                 "agents_error": agents_error,
@@ -444,6 +449,8 @@ def launch(server, request, kind):
     choices = {k: request[k] for k in AGENT_CHOICES if request.get(k)}
     if kind == "pull" and not choices.get("agent"):
         choices = {"agent": dashboard_settings.settings(server.home)["reviewer"]}
+    elif not choices.get("agent") and not dashboard_settings.codex_enabled(server.home):
+        choices["agent"] = "claude"  # A launch that names no agent starts Codex.
     workspaces = server.workspaces
     kinds = {"issue"} if kind == "issues" else {None, "pr"}
     target = next(

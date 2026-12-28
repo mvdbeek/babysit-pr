@@ -1724,8 +1724,7 @@ class Workspaces:
             info = self.describe(pr, inventory)
             if info["matches"] and action != "handle":
                 raise ValueError("A verified checkout already exists; open or reopen it")
-            if request.get("agent", "codex") not in workspace_agents.AGENTS:
-                raise ValueError(workspace_agents.UNKNOWN_AGENT)
+            workspace_agents.require_launchable(request.get("agent", "codex"), self.home)
             workspace_agents.validate(
                 request.get("agent", "codex"),
                 request.get("model", ""),
@@ -2147,8 +2146,7 @@ class Workspaces:
     def chosen_agent(self, request):
         """The agent a new task asks for, once its model, effort and mode are checked."""
         agent = request.get("agent", "codex")
-        if agent not in workspace_agents.AGENTS:
-            raise ValueError(workspace_agents.UNKNOWN_AGENT)
+        workspace_agents.require_launchable(agent, self.home)
         workspace_agents.validate(
             agent, request.get("model", ""), request.get("effort", ""), self.home
         )
@@ -2354,6 +2352,7 @@ class Workspaces:
             raise ValueError("Name a machine, or auto")
         if not SLUG.fullmatch(launch["repo"]):
             raise ValueError("Choose a repository")
+        workspace_agents.require_launchable(launch["agent"], self.home)
         cross = launch["agent"] != parent["agent"]
         if cross and not review:
             raise ValueError(
@@ -2515,6 +2514,8 @@ class Workspaces:
     def start_subtask(self, request, parent, ops, resume=None):
         """Place a checked sub-task and start it, or record it as waiting for room (or, as
         ``resume``, keep it waiting). Called under ``subtask_lock``."""
+        # Codex may have been turned off while the request waited.
+        workspace_agents.require_launchable(request["agent"], self.home)
         worker = parent["machine"] is not None
         origin = parent["machine"] or placement.LOCAL
         named = request["machine"]
@@ -2884,8 +2885,7 @@ class Workspaces:
         if not task.strip() or len(task) > 32000 or "\0" in task:
             raise ValueError("Supply a task of 1–32,000 characters")
         # Settings shared by every item are refused once rather than once per item.
-        if request.get("agent", "codex") not in workspace_agents.AGENTS:
-            raise ValueError(workspace_agents.UNKNOWN_AGENT)
+        workspace_agents.require_launchable(request.get("agent", "codex"), self.home)
         workspace_agents.validate(
             request.get("agent", "codex"),
             request.get("model", ""),

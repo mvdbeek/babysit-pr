@@ -735,7 +735,7 @@
         select.value = value || "";
     };
     if (job?.agent) {
-      agent.value = job.agent;
+      keep(agent, job.agent);
       agent.onchange();
       keep(model, job.model);
       model.onchange();
