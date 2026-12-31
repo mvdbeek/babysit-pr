@@ -1356,6 +1356,25 @@ def test_workspace_single_open_and_explicit_native_menu(page, dashboard_site, wo
     assert requests[-1]["action"] == "focus"
 
 
+def test_an_open_row_menu_survives_refreshes(page, dashboard_site, workspace_routes):
+    url, _ = dashboard_site
+    info, _, _ = workspace_routes
+    page.goto(url + "/#prs")
+    row = page.locator("#pr-list tr").first
+    row.get_by_text("More actions", exact=True).click()
+    focus = row.get_by_role("button", name="Focus in herdr", exact=True)
+    expect(focus).to_be_visible()
+    button = focus.element_handle()
+    # Nothing new: the row is left alone, also under a click in progress.
+    page.evaluate("prTable.render()")
+    assert button.evaluate("el => el.isConnected") and focus.is_visible()
+    # Something new: the row is another, with its menu still open.
+    info["matches"][0]["linked_pr"] = 77
+    page.evaluate("refreshWorkspaces()")
+    expect(row.get_by_text("Via PR #77")).to_be_visible()
+    expect(focus).to_be_visible()
+
+
 def test_workspace_chooser_names_status_and_reopen(page, dashboard_site, workspace_routes):
     url, _ = dashboard_site
     info, _, requests = workspace_routes

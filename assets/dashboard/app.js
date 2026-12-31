@@ -1487,6 +1487,10 @@ function itemTable(spec) {
         ),
       ]);
       const previous = renderedRows.get(item.id);
+      // An open menu stays open; it is no difference between the rows either.
+      const menu = ".workspace-actions > details";
+      if (previous?.row.querySelector(`${menu}[open]`))
+        row.querySelector(menu)?.setAttribute("open", "");
       const stable = previous?.key === key && previous.row.isEqualNode(row) ? previous.row : row;
       nextRows.set(item.id, { key, row: stable });
       rows.push(stable);
