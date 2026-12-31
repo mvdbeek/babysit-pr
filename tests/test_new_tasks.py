@@ -527,6 +527,12 @@ def herdr_calls(state, *verb):
     return [c for c in json.loads(state.read_text())["calls"] if c[: len(verb)] == list(verb)]
 
 
+def nothing_started(manager, state):
+    # A snapshot also lists the workspaces, in the background: that starts nothing.
+    new = manager.snapshot()["new"]
+    return not new and all(call == ["workspace", "list"] for call in herdr_calls(state))
+
+
 def test_a_task_in_a_directory_starts_its_agent_there_as_it_is(local):  # noqa: F811
     manager, _, git, state, _ = local
     calls = helper_calls(manager)
@@ -695,7 +701,7 @@ def test_directory_task_validation(local, changes, error):  # noqa: F811
     request["directory"] = request["directory"].format(src=manager.src.resolve())
     with pytest.raises(ValueError, match=error):
         manager.new_task(request)
-    assert manager.snapshot()["new"] == {} and not json.loads(state.read_text())["calls"]
+    assert nothing_started(manager, state)
 
 
 def test_a_directory_inside_a_checkout_is_refused(local):  # noqa: F811
@@ -729,7 +735,7 @@ def test_a_directory_the_sandbox_could_not_be_given_is_refused_when_asked(
     git("init", "-q", "--separate-git-dir", str(tmp_path / "work/kept.git"), cwd=separate)
     with pytest.raises(ValueError, match="cannot be verified"):
         manager.new_task(in_directory(separate.resolve()))
-    assert manager.snapshot()["new"] == {} and not json.loads(state.read_text())["calls"]
+    assert nothing_started(manager, state)
 
 
 def test_a_directory_task_passes_its_agent_settings_on(local):  # noqa: F811
