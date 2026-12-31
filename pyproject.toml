@@ -12,6 +12,10 @@ push = [
 auth = [
     "cryptography==50.0.1",
 ]
+# Apps of MCP tools in transcripts. Without it, the mcp-apps experiment stays off.
+apps = [
+    "mcp==2.4.0",
+]
 
 [tool.uv]
 package = false
@@ -45,6 +49,12 @@ check_untyped_defs = true
 warn_unused_ignores = true
 warn_redundant_casts = true
 no_implicit_optional = true
+
+# A dependency of the MCP SDK whose stubs use syntax newer than `python_version`.
+[[tool.mypy.overrides]]
+module = ["rpds.*"]
+follow_imports = "skip"
+follow_imports_for_stubs = true
 
 [tool.coverage.run]
 branch = true

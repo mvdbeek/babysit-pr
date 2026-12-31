@@ -1,0 +1,111 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Chart</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 12px;
+        font-family: sans-serif;
+        color: var(--color-text-primary);
+      }
+      .bar {
+        display: inline-block;
+        width: 24px;
+        margin-right: 6px;
+        background: #28775a;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="chart"></div>
+    <p id="said"></p>
+    <button id="save">Save 7</button>
+    <button id="forbidden">Forbidden</button>
+    <button id="read">Read notes</button>
+    <button id="tell">Tell the agent</button>
+    <button id="link">Docs</button>
+    <button id="grow">Grow</button>
+    <pre id="log"></pre>
+    <script>
+      const by = (id) => document.getElementById(id);
+      const log = (text) => (by("log").textContent += text + "\n");
+      let next = 1;
+      const waiting = new Map();
+      function send(method, params) {
+        const id = next++;
+        parent.postMessage({ jsonrpc: "2.0", id, method, params }, "*");
+        return new Promise((resolve, reject) => waiting.set(id, { resolve, reject }));
+      }
+      const tell = (method, params) => parent.postMessage({ jsonrpc: "2.0", method, params }, "*");
+      const resized = () => {
+        const { width, height } = document.body.getBoundingClientRect();
+        tell("ui/notifications/size-changed", { width, height });
+      };
+      window.addEventListener("message", ({ data }) => {
+        if (data.id !== undefined && !data.method) {
+          const { resolve, reject } = waiting.get(data.id);
+          if (data.error) reject(new Error(data.error.message));
+          else resolve(data.result);
+        } else if (data.method === "ui/notifications/tool-input")
+          log("input " + JSON.stringify(data.params.arguments));
+        else if (data.method === "ui/notifications/tool-result") {
+          for (const point of data.params.structuredContent.points) {
+            const bar = document.createElement("span");
+            bar.className = "bar";
+            bar.style.height = point * 12 + "px";
+            by("chart").append(bar);
+          }
+          by("said").textContent = data.params.content[0].text;
+          resized();
+        } else if (data.method === "ui/resource-teardown")
+          parent.postMessage({ jsonrpc: "2.0", id: data.id, result: {} }, "*");
+      });
+      const report = (label, promise) =>
+        promise.then(
+          (v) => log(label + " " + JSON.stringify(v)),
+          (e) => log(label + " failed: " + e.message),
+        );
+      const call = (name, values) => send("tools/call", { name, arguments: values });
+      by("save").onclick = () => report("save", call("save_point", { value: 7 }));
+      by("forbidden").onclick = () => report("forbidden", call("model_only", {}));
+      by("read").onclick = () => report("read", send("resources/read", { uri: "data://notes" }));
+      by("tell").onclick = () =>
+        report(
+          "tell",
+          send("ui/message", { role: "user", content: [{ type: "text", text: "Use 7" }] }),
+        );
+      by("link").onclick = () =>
+        report("link", send("ui/open-link", { url: "https://docs.example.org/" }));
+      by("grow").onclick = () => tell("ui/notifications/size-changed", { width: 1, height: 99999 });
+      // What the sandbox must refuse.
+      const tried = (label, run) => {
+        try {
+          run();
+          log(label + " reached");
+        } catch {
+          log(label + " refused");
+        }
+      };
+      tried("parent", () => parent.document.title);
+      tried("storage", () => localStorage.length);
+      tried("cookie", () => document.cookie);
+      fetch("/api/status").then(
+        () => log("api reached"),
+        () => log("api refused"),
+      );
+      send("ui/initialize", {
+        appInfo: { name: "chart", version: "1" },
+        appCapabilities: {},
+        protocolVersion: "2026-01-26",
+      }).then((result) => {
+        const { theme, styles } = result.hostContext;
+        log("theme " + theme);
+        for (const [name, value] of Object.entries(styles.variables))
+          document.documentElement.style.setProperty(name, value);
+        tell("ui/notifications/initialized", {});
+      });
+    </script>
+  </body>
+</html>

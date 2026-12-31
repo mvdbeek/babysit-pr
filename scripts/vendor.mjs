@@ -4,6 +4,7 @@
    frontend checks) fails when a file is not what the locked packages give. */
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const OUT = `${ROOT}assets/dashboard/vendor/`;
@@ -28,9 +29,34 @@ async function copied(name, path) {
   const code = await read(`${PACKAGES}${name}/${path}`);
   return (await header([name])) + code.replace(/\n?\/\/# sourceMappingURL=.*\s*$/, "\n");
 }
+// The host side of MCP Apps, which has no browser build of its own.
+async function mcpApps() {
+  const result = await build({
+    stdin: {
+      contents: `export { AppBridge, PostMessageTransport }
+        from "@modelcontextprotocol/ext-apps/app-bridge";`,
+      resolveDir: ROOT,
+    },
+    bundle: true,
+    format: "iife",
+    globalName: "McpApps",
+    legalComments: "none",
+    logLevel: "warning",
+    metafile: true,
+    minify: true,
+    target: ["es2022"],
+    write: false,
+  });
+  const bundled = Object.keys(result.metafile.inputs)
+    .map((path) => /^node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(path)?.[1])
+    .filter(Boolean);
+  return (await header([...new Set(bundled)].sort())) + result.outputFiles[0].text;
+}
+
 const files = {
   "markdown-it.js": await copied("markdown-it", "dist/browser/markdown-it.umd.min.js"),
   "purify.js": await copied("dompurify", "dist/purify.min.js"),
+  "mcp-apps.js": await mcpApps(),
 };
 if (process.argv.includes("--check")) {
   const stale = [];

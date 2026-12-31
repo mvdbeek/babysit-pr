@@ -53,6 +53,9 @@ MAX_SESSIONS = remote_probe.MAX_SESSIONS
 PAGE = 200
 MAX_TEXT = 20000
 MAX_TOOL = 4000
+# An MCP call's arguments and result as JSON, kept whole for the tool's app (mcp_apps.py)
+# up to this size.
+MAX_MCP = 256 * 1024
 CODEX_CONTEXT = remote_probe.CODEX_CONTEXT
 # How a failed Codex tool call reads: the script runner's own verdict, or, in older
 # formats without one, a non-zero exit code.
@@ -114,7 +117,7 @@ OPEN_TOOLS = 500
 MAX_PROMPTS = 100
 # Bumped whenever parsing changes what an entry holds: a saved transcript is parsed again
 # when it is next opened or has grown, and stays as it was parsed once its file is gone.
-PARSER = 4
+PARSER = 5
 # Claude Code's own notices between turns that its terminal shows, by record subtype.
 CLAUDE_NOTICES = frozenset({"compact_boundary", "informational", "scheduled_task_fire"})
 # The fixed opening of the summary Claude Code writes when it compacts a conversation,
@@ -468,6 +471,29 @@ def within(child, root):
         return Path(child).resolve().is_relative_to(root)
     except (OSError, ValueError):
         return False
+
+
+def mcp_result(block, meta):
+    """An MCP call's result, as the server gave it, from Claude's ``tool_result`` block and
+    the ``mcpMeta`` recorded beside it, which holds what the model was not shown."""
+    content = block.get("content")
+    if isinstance(content, str):
+        content = [{"type": "text", "text": content}]
+    found: list[dict] = []
+    for part in content if isinstance(content, list) else []:
+        source = part.get("source") if isinstance(part, dict) else None
+        if isinstance(source, dict) and source.get("type") == "base64":
+            image = {"data": source.get("data"), "mimeType": source.get("media_type")}
+            found.append({"type": "image", **image})
+        elif isinstance(part, dict) and part.get("type") == "text":
+            found.append({"type": "text", "text": part.get("text")})
+    result: dict = {"content": found}
+    if block.get("is_error"):
+        result["isError"] = True
+    for name in ("structuredContent", "_meta"):
+        if isinstance(meta, dict) and isinstance(meta.get(name), dict):
+            result[name] = meta[name]
+    return result
 
 
 def version(stat):
@@ -1207,6 +1233,10 @@ class Transcript:
                     if tool is not None:
                         tool["output"] = clip(block_text(block.get("content")), MAX_TOOL)
                         tool["error"] = bool(block.get("is_error"))
+                        if "arguments" in tool.get("mcp", {}):
+                            tool["mcp"]["result"] = mcp_result(block, item.get("mcpMeta"))
+                            if len(json.dumps(tool["mcp"])) > MAX_MCP:
+                                tool["mcp"] = {"oversized": True}
                         # Claude records a dialog's answers by question as well.
                         result = item.get("toolUseResult")
                         answers = result.get("answers") if isinstance(result, dict) else None
@@ -1247,6 +1277,11 @@ class Transcript:
                     )
                 elif block.get("type") == "tool_use":
                     self.tool(block.get("id"), block.get("name"), block.get("input"), when)
+                    if str(block.get("name")).startswith("mcp__"):
+                        arguments = block.get("input")
+                        self.entries[-1]["mcp"] = {
+                            "arguments": arguments if isinstance(arguments, dict) else {}
+                        }
         elif kind == "system":
             # What Claude Code prints between turns: the recap of where things stand
             # after a while away, compaction, a /loop waking up, usage-limit notices.
@@ -1721,11 +1756,16 @@ def transcript_page(
     else:
         end = total if before is None else max(first, min(before, total))
         start = max(first, end - PAGE)
+    entries = store().page(kept, start, end)
+    for index, entry in enumerate(entries, start):
+        # What an MCP tool's app needs is read when it is opened: here, where it is kept.
+        if "result" in entry.pop("mcp", {}):
+            entry["mcp"] = {"transcript": kept, "index": index}
     # Underscored fields (the file, and a worker's facts for resuming) stay here.
     return {
         "sessions": [{k: v for k, v in s.items() if not k.startswith("_")} for s in listed],
         "session": {k: v for k, v in chosen.items() if not k.startswith("_")},
-        "entries": store().page(kept, start, end),
+        "entries": entries,
         "start": start,
         "first": first,
         "total": total,
