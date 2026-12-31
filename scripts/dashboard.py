@@ -38,6 +38,7 @@ import dashboard_settings
 import host_credentials
 import llm_usage
 import machines
+import mcp_apps
 import placement
 import service_control
 import sweep_settings
@@ -185,6 +186,7 @@ ACTIONS = frozenset(
         "voice-log",
         "agent-reviews",
         "transcript-question",
+        "mcp-app",
     }
 )
 # Every API route this dashboard answers: the report names only these, so anonymous
@@ -619,6 +621,8 @@ class DashboardServer(ThreadingHTTPServer):
         workspace_viewer.use_store(home)
         # The dufs share the viewer's Artefacts tab reads; disabled unless configured.
         self.artefacts = workspace_artefacts.Artefacts(home)
+        # Apps of MCP tools in transcripts; disabled unless servers are configured.
+        self.apps = mcp_apps.McpApps(home)
         # Agents' reviews of pull requests: the review sweep's and pr-review rounds.
         self.reviews = agent_reviews.Reviews(
             home, self.artefacts, settings=lambda: sweep_settings.load(home)
@@ -730,6 +734,10 @@ class DashboardServer(ThreadingHTTPServer):
         self.workspaces.note_viewed(workspace_id, root, machine)
         return root
 
+    def server_close(self):
+        super().server_close()
+        self.apps.close()
+
     def handle_error(self, request, client_address):
         # A phone that sleeps or loses the tailnet mid-request is routine, not a fault.
         if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
@@ -765,13 +773,16 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def send_body(self, code, body, content_type, etag=None, compressed=None, headers=()):
+    def send_body(
+        self, code, body, content_type, etag=None, compressed=None, headers=(), policy=None
+    ):
         """Send a response; a client that has gone away is quietly sent nothing more.
 
         API data is never stored by the browser; static assets are revalidated by ETag.
         ``compressed`` is a precomputed gzip encoding of ``body``. A 304 sends the
         headers a 200 would have, without the body. ``headers`` are added as given
-        (Location, Set-Cookie).
+        (Location, Set-Cookie). ``policy`` replaces the dashboard's own content security
+        policy, for a page that is not the dashboard's.
         """
         self.started = True
         if self.unread != 0:
@@ -831,7 +842,8 @@ class Handler(BaseHTTPRequestHandler):
             share = self.server.artefacts.image_source()
             self.send_header(
                 "Content-Security-Policy",
-                "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+                policy
+                or "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; "
                 + (f"img-src 'self' {share}; " if share else "")
                 + "frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
             )
@@ -1165,6 +1177,7 @@ class Handler(BaseHTTPRequestHandler):
                         "voice-log",
                         "agent-reviews",
                         "transcript-question",
+                        "mcp-app",
                     }
                     else 1024
                 )
@@ -1436,6 +1449,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if action == "voice-log":
                 self.send_json(200, voice_assistant.log(self.server.home, request))
+                return
+            if action == "mcp-app":
+                self.send_json(200, self.server.apps.action(request))
                 return
             if action == "transcript-question":
                 if "cancel" in request:
@@ -2154,6 +2170,7 @@ class Handler(BaseHTTPRequestHandler):
                                 **positions,
                             )
                         )
+                        self.server.apps.offer(value)
                 except ValueError:
                     raise
                 except Exception as exc:
@@ -2328,6 +2345,12 @@ class Handler(BaseHTTPRequestHandler):
                         query.get("job", [None])[0],
                     ),
                 )
+            elif route.path.startswith(mcp_apps.PATH):
+                page = self.server.apps.page(route.path)
+                if page is None:
+                    self.send_json(404, {"error": "Not found"})
+                    return
+                self.send_body(200, page[0], "text/html; charset=utf-8", policy=page[1])
             else:
                 files = {
                     "/": ("index.html", "text/html"),
@@ -2362,6 +2385,8 @@ class Handler(BaseHTTPRequestHandler):
                     "/agents.js": ("agents.js", "text/javascript"),
                     "/agents.css": ("agents.css", "text/css"),
                     "/viewer.js": ("viewer.js", "text/javascript"),
+                    "/mcp-apps.js": ("mcp-apps.js", "text/javascript"),
+                    "/dist/mcp-apps.js": ("dist/mcp-apps.js", "text/javascript"),
                     "/markdown.js": ("markdown.js", "text/javascript"),
                     "/dist/markdown-it.js": ("dist/markdown-it.js", "text/javascript"),
                     "/dist/purify.js": ("dist/purify.js", "text/javascript"),

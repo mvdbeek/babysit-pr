@@ -819,6 +819,52 @@ button.ws-live-settings:not(:disabled)::after {
 .ws-later {
   margin-top: 12px;
 }
+/* A tool call's app (mcp-apps.js): the control that opens it, then the app's frame. */
+.ws-tool-app {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--blue-bg);
+  color: var(--blue);
+  font-size: 11px;
+}
+.ws-app {
+  padding: 8px 12px;
+  border-top: 1px solid var(--line);
+}
+.ws-app-error {
+  margin-left: 10px;
+  color: var(--red);
+  overflow-wrap: anywhere;
+}
+.ws-app-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+.ws-app-head > button {
+  margin-left: auto;
+}
+.ws-app-asking > p {
+  margin: 0 0 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--alert-line);
+  border-radius: 8px;
+  background: var(--alert-bg);
+  color: var(--alert-fg);
+}
+.ws-app-frame {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: 200px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+}
 /* Searching a checkout's sessions, and the entries found. */
 .ws-search {
   display: flex;

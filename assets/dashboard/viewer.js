@@ -107,6 +107,18 @@
     external,
     hold: holdPosition,
   });
+  // The apps of MCP tools, opened from their calls (mcp-apps.js).
+  const apps = window.mcpApps({
+    hold: holdPosition,
+    compose: (text) => {
+      const field = byId("ws-message-text");
+      if (!field.offsetParent || field.disabled) return false;
+      setMessage([field.value, text].filter(Boolean).join("\n\n"));
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      field.focus();
+      return true;
+    },
+  });
   function linked(tag, text, className) {
     const element = node(tag, undefined, className);
     element.append(linkify(text));
@@ -131,6 +143,7 @@
     return value;
   }
   function resetViewer(message) {
+    apps.closeAll();
     byId("ws-viewer-controls").replaceChildren();
     byId("ws-viewer-content").replaceChildren();
     byId("ws-viewer-error").textContent = "";
@@ -988,6 +1001,13 @@
       old.remove();
     }
   }
+  // The app of a finished call whose tool has one, above what the call says.
+  function toolApp(item, entry) {
+    if (!entry.mcp || item.querySelector(".ws-app")) return;
+    const summary = item.querySelector("summary");
+    summary.insertBefore(node("span", "App", "ws-tool-app"), summary.querySelector(".ws-time"));
+    summary.after(apps.control(entry.mcp));
+  }
   function toolOutput(item, entry) {
     item.querySelector(".ws-tool-output, .ws-tool-error")?.remove();
     if (entry.output !== null && entry.output !== undefined) {
@@ -999,6 +1019,7 @@
     summary.querySelector(".badge")?.remove();
     if (entry.error) summary.insertBefore(badge("Error", "red"), summary.querySelector(".ws-time"));
     toolOutput(item, entry);
+    toolApp(item, entry);
   }
   // What each kind of user turn is called; Claude records commands, their output and
   // background-task reports as user turns too.
@@ -1282,6 +1303,7 @@
       item.append(summary);
       if (entry.input) item.append(linked("pre", entry.input, "ws-tool-input"));
       toolOutput(item, entry);
+      toolApp(item, entry);
       return item;
     }
     const kind = entry.role === "user" ? entry.kind || "prompt" : null;
