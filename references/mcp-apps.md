@@ -53,6 +53,6 @@ Opening an app calls no tool: it gets the result that was recorded.
 
 ## Code
 
-`scripts/mcp_apps.py` is the client and serves the pages, using the official [Python SDK](https://github.com/modelcontextprotocol/python-sdk). `assets/dashboard/mcp-apps.js` is the host in the browser, using `AppBridge` of the official `@modelcontextprotocol/ext-apps`. `npm run vendor` builds that library into `assets/dashboard/vendor/` from the versions `package-lock.json` pins, and the frontend checks compare them. It is loaded when the first app is opened.
+`scripts/mcp_apps.py` is the client and serves the pages, using the official [Python SDK](https://github.com/modelcontextprotocol/python-sdk). `assets/dashboard/mcp-apps.js` is the host in the browser, using `AppBridge` of the official `@modelcontextprotocol/ext-apps`. `scripts/build_dashboard.py` builds that library, with the dashboard's others, into `assets/dashboard/dist/` from the versions `package-lock.json` pins. It is loaded when the first app is opened.
 
 Tests run a real server (`tests/mcp_app_server.py`) over stdio and HTTP, and its page in Chromium.

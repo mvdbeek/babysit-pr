@@ -9,4 +9,3 @@ uv.lock
 .ruff_cache/
 .tox/
 .omc/
-assets/dashboard/vendor/

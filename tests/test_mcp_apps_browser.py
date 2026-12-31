@@ -87,7 +87,7 @@ def test_an_app_shows_its_result_and_asks_before_it_changes_anything(page, app, 
     page.on("request", lambda request: asked.append(request.url))
     call = app(width)
     # Nothing of the host or the server is loaded until the app is opened.
-    assert not [url for url in asked if "vendor/mcp-apps" in url or "/mcp-app/" in url]
+    assert not [url for url in asked if "dist/mcp-apps" in url or "/mcp-app/" in url]
     frame = open_app(call)
     expect(frame.locator("#said")).to_have_text('{"points":[1,3,2]}')
     log = frame.locator("#log")

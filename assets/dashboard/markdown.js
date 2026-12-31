@@ -1,8 +1,9 @@
-/* Agents answer in Markdown with some HTML in it. markdown-it (vendor/) parses it as
-   CommonMark, with tables and strikethrough; DOMPurify (vendor/) keeps the tags and
+/* Agents answer in Markdown with some HTML in it. markdown-it (dist/) parses it as
+   CommonMark, with tables and strikethrough; DOMPurify (dist/) keeps the tags and
    attributes listed here and nothing else; and what is left is finished as DOM nodes:
    links, pictures from the artefact share, copy buttons. No request leaves for an address
-   in the text but a picture's, and that only where `image` allows it. */
+   in the text but a picture's, and that only where `image` allows it. Both libraries are
+   built (scripts/build_dashboard.py); a page loaded before they were shows plain text. */
 (() => {
   const TAGS =
     "a abbr b blockquote br caption cite code dd del details dfn div dl dt em figcaption figure " +
@@ -133,6 +134,12 @@
   // `image(url)` is the address to load a picture from, or null where it may not be shown;
   // `hold(update)` makes a change that resizes the page without moving the reader.
   window.transcriptMarkdown = ({ image, external, hold }) => {
+    if (!window.markdownit || !window.DOMPurify)
+      return (text, className) => {
+        const root = node("div", undefined, className);
+        root.append(node("div", String(text), "md-plain"));
+        return root;
+      };
     const md = parser();
     const clean = sanitizer();
 

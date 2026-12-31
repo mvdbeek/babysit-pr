@@ -31,6 +31,7 @@ import agent_terminal
 import attachments
 import attention
 import browser_extension
+import build_dashboard
 import credential_profiles
 import dashboard_auth
 import dashboard_settings
@@ -2385,10 +2386,10 @@ class Handler(BaseHTTPRequestHandler):
                     "/agents.css": ("agents.css", "text/css"),
                     "/viewer.js": ("viewer.js", "text/javascript"),
                     "/mcp-apps.js": ("mcp-apps.js", "text/javascript"),
-                    "/vendor/mcp-apps.js": ("vendor/mcp-apps.js", "text/javascript"),
+                    "/dist/mcp-apps.js": ("dist/mcp-apps.js", "text/javascript"),
                     "/markdown.js": ("markdown.js", "text/javascript"),
-                    "/vendor/markdown-it.js": ("vendor/markdown-it.js", "text/javascript"),
-                    "/vendor/purify.js": ("vendor/purify.js", "text/javascript"),
+                    "/dist/markdown-it.js": ("dist/markdown-it.js", "text/javascript"),
+                    "/dist/purify.js": ("dist/purify.js", "text/javascript"),
                     "/terminal.js": ("terminal.js", "text/javascript"),
                     "/artefacts.js": ("artefacts.js", "text/javascript"),
                     "/attachments.js": ("attachments.js", "text/javascript"),
@@ -2408,13 +2409,32 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 filename, mime = files[route.path]
                 content_type = mime + ("; charset=utf-8" if mime.startswith("text/") else "")
-                body, packed, etag = static_asset(filename, content_type)
+                try:
+                    body, packed, etag = static_asset(filename, content_type)
+                except FileNotFoundError:
+                    # Under dist/: not built yet (build_assets), and the page does without.
+                    self.send_json(404, {"error": f"{filename} is not built"})
+                    return
                 code = 304 if etag_matches(self.headers.get("If-None-Match"), etag) else 200
                 self.send_body(code, body, content_type, etag=etag, compressed=packed)
         except ValueError as exc:
             self.fail(400, str(exc))
         except (OSError, sqlite3.Error, subprocess.SubprocessError) as exc:
             self.fail(503, f"Cannot read watcher data: {exc}")
+
+
+def build_assets():
+    """Build the browser libraries this checkout wants, unless `make deploy` just did."""
+    try:
+        if build_dashboard.build():
+            print("Built the dashboard's libraries; reload pages opened before", flush=True)
+    except (build_dashboard.BuildError, OSError) as exc:
+        print(
+            f"Warning: the dashboard's libraries are not built, so transcripts may be plain "
+            f"text. Run scripts/build_dashboard.py to try again: {exc}",
+            file=sys.stderr,
+            flush=True,
+        )
 
 
 def serve(
@@ -2491,6 +2511,8 @@ def serve(
         workspaces.start()
         archiver.start()
         workspace_overview.start()
+        # Not waited for: a dashboard that cannot reach npm still has to start.
+        threading.Thread(target=build_assets, daemon=True).start()
         url = f"http://127.0.0.1:{server.server_port}"
         print(
             f"Babysitter dashboard: {url}\nReading {home}\nPress Ctrl-C to close the dashboard; monitoring continues.",

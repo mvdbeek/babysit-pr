@@ -753,6 +753,11 @@ button.ws-live-settings:not(:disabled)::after {
   border: 1px solid var(--line);
   border-radius: 6px;
 }
+/* The Markdown libraries are not built. */
+.md-plain {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 /* Written as a tag, it stands in no paragraph. */
 .ws-md > .md-image {
   display: block;

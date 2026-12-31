@@ -1,7 +1,7 @@
 /* Apps of MCP tools (MCP Apps, `ui://` pages) shown under the tool's call in a transcript.
    The page runs in a sandboxed frame with an origin of its own and the policy the
    dashboard serves it with (scripts/mcp_apps.py). It speaks the protocol of the
-   specification with `AppBridge`, the official host library (vendor/), which is loaded
+   specification with `AppBridge`, the official host library (dist/), which is loaded
    when the first app is opened. An app opens when the reader asks for it, never by itself. */
 (() => {
   const MIN_HEIGHT = 60;
@@ -52,7 +52,7 @@
   function library() {
     loading ??= new Promise((resolve, reject) => {
       const script = node("script");
-      script.src = "/vendor/mcp-apps.js";
+      script.src = "/dist/mcp-apps.js";
       script.onload = () => resolve(window.McpApps);
       script.onerror = () => {
         loading = null; // Asked again with the next app.

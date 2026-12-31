@@ -49,6 +49,13 @@ def replies(page, artefact_site):
     return show
 
 
+def test_replies_are_plain_text_until_the_libraries_are_built(page, replies):
+    page.route("**/dist/*.js", lambda route: route.fulfill(status=404, json={"error": "no"}))
+    reply = replies("**Done** <b>x</b>\n![shot](SHARE/a.png)")
+    expect(reply).to_have_text(f"**Done** <b>x</b>\n![shot]({replies.url}/a.png)")
+    assert reply.locator("b, img").count() == 0
+
+
 RICH = """Both layouts, before the fix and after:
 
 ![Desktop layout](SHARE/dufs-tab/shots/desktop.png "Desktop")
