@@ -1462,10 +1462,12 @@
     byId("ws-message-files").replaceChildren(files.element);
     renderComments();
     renderAgents("Looking for agents…");
-    void fetchAgents(entry);
+    agentsLoading = fetchAgents(entry);
   }
   // Agents are read by polls, refreshes and actions alike; only the newest answer counts.
   let agentsRequest = 0;
+  // The first read of the open viewer's agents.
+  let agentsLoading = null;
   async function fetchAgents(entry) {
     const token = ++agentsRequest;
     try {
@@ -3649,7 +3651,16 @@
           (!item.base || current.base === item.base) &&
           current.commit === (item.commit ?? null)
         : current.session === item.session);
-    if (viewer === current && current.data && same) restorePosition(item.position);
+    if (viewer !== current || !current.data || !same) return;
+    restorePosition(item.position);
+    const scroller = byId("ws-viewer");
+    const reached = scroller.scrollTop;
+    if (!(reached < item.position?.top)) return;
+    // The message box grows once the agents are known; the end is out of reach until then.
+    await agentsLoading;
+    // Unless the reader moved on meanwhile.
+    if (viewer === current && current.mode === item.mode && scroller.scrollTop === reached)
+      restorePosition(item.position);
   }
   function renderTray() {
     byId("ws-tray-chips").replaceChildren(

@@ -1072,6 +1072,7 @@ def test_a_worker_agents_card_offers_the_workers_own_accounts(page, exited, site
     ]
 
 
+@pytest.mark.browser
 def test_a_worker_agent_is_messaged_from_its_row_without_docker_access(page, exited, site):
     port, _ = site
     agent = {

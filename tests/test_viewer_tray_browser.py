@@ -158,7 +158,7 @@ def test_two_minimized_viewers_restore_to_their_own_state(page, dashboard_site, 
     expect(viewer.get_by_role("tab", name="Diff")).to_have_attribute("aria-selected", "true")
     expect(viewer.locator("select[aria-label=Base]")).to_have_value("origin/dev")
     assert tray_routes[-1] == {"workspace": "w1", "scope": "branch", "base": "origin/dev"}
-    assert viewer.evaluate("el => el.scrollTop") == saved
+    expect(viewer).to_have_js_property("scrollTop", saved)
     expect(chips(page)).to_have_text(["Transcript Second workspace"])
     page.keyboard.press("Escape")  # Escape still closes, without minimizing.
     expect(viewer).to_be_hidden()
@@ -168,6 +168,46 @@ def test_two_minimized_viewers_restore_to_their_own_state(page, dashboard_site, 
     expect(viewer.get_by_role("tab", name="Transcript")).to_have_attribute("aria-selected", "true")
     assert viewer.evaluate(READING)[0] == reading[0]
     expect(page.get_by_role("region", name="Minimized viewers")).to_be_hidden()
+
+
+@pytest.mark.parametrize("scrolled", [False, True])
+def test_the_end_of_a_diff_is_restored_though_the_agents_answer_late(
+    page, dashboard_site, tray_routes, scrolled
+):
+    # Whom a message goes to is a taller row once the agents are known.
+    recipient = page.locator("#ws-message-agent select")
+    url, _ = dashboard_site
+    page.goto(url + "/#prs")
+    viewer = open_view(page, "test/alpha", "Diff")
+    expect(recipient).to_be_visible()
+    saved = viewer.evaluate("el => { el.scrollTop = el.scrollHeight; return el.scrollTop; }")
+    viewer.get_by_role("button", name="Minimize workspace viewer").click()
+
+    held = []
+
+    def agents(route):
+        # A restore first checks the checkout; the viewer's own request comes after it.
+        held.append(route)
+        if len(held) == 1:
+            route.fallback()
+
+    page.route("**/api/workspace-agents?*", agents)
+    chips(page).first.click()
+    position = "el => el.scrollTop"
+    page.wait_for_function(
+        "saved => { const top = document.querySelector('#ws-viewer').scrollTop;"
+        " return top > 100 && top < saved; }",
+        arg=saved,
+    )
+    if scrolled:
+        viewer.evaluate("el => { el.scrollTop = 50; }")
+    assert len(held) == 2
+    held[1].fallback()
+    expect(recipient).to_be_visible()
+    if scrolled:
+        assert viewer.evaluate(position) == 50
+    else:
+        expect(viewer).to_have_js_property("scrollTop", saved)
 
 
 def test_minimizing_a_workspace_again_replaces_its_chip_and_dismiss_keeps_the_rest(
