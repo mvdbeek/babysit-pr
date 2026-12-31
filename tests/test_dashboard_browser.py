@@ -4727,7 +4727,8 @@ def test_transcript_renders_markdown_commands_notifications_and_tool_summaries(
     viewer = page.locator("#ws-viewer")
     reply = viewer.locator(".ws-md")
     expect(reply.locator("p").first.locator("strong")).to_have_text("one")
-    expect(reply.locator("p").first).to_contain_text('<img src=x onerror="window.injected=true">')
+    # A picture from nowhere it may be loaded from is only named.
+    expect(reply.locator("p").first).to_contain_text("test is x open.")
     assert reply.locator("img").count() == 0 and page.evaluate("window.injected") is None
     bullets = reply.locator("ul").first.locator(":scope > li")
     expect(bullets).to_have_count(2)

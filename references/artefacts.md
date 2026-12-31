@@ -40,6 +40,10 @@ Folders are ordered by their newest file, files newest first. Images up to 8 MiB
 
 A path with a space in it is recognised in a link, where it is percent-encoded, but not as a bare path, which ends at the space.
 
+## Pictures in a transcript
+
+Agents' replies show images from the share in place: `![Caption](https://share…/shot.png)`, `<img src="…" alt="…" width="400">`, or the address alone on its line, as `artefact-url` prints it. Each links to the file. Only an image file (PNG, JPEG, GIF, WebP, SVG, AVIF) below `url` is loaded, without any query; an image anywhere else is shown as a link, so a transcript cannot make your browser contact another server. A path on a machine's disk is shown as text: agents have to give the link. An image deleted from the share since is named as not available.
+
 ## Worker machines
 
 A worker's checkout is searched through its probe, as its transcript search is. Only links count there: a worker's paths are its own, and its sandboxes each see a different directory behind `~/src/agent-artefacts/outbox`. A worker's agents are found once they give the link their `artefact-url` prints in a reply (the helper's own output is a tool's output, which does not count), and once the files have reached the share.
