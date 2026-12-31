@@ -6,19 +6,20 @@
     "node": ">=22.13.0"
   },
   "scripts": {
-    "lint": "eslint assets/dashboard/*.js extension/*.js scripts/test_dashboard_feedback.cjs scripts/test_extension.mjs scripts/vendor.mjs",
+    "build": "node scripts/build.mjs",
+    "lint": "eslint assets/dashboard/*.js extension/*.js scripts/test_dashboard_feedback.cjs scripts/test_extension.mjs scripts/build.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "vendor": "node scripts/vendor.mjs",
-    "vendor:check": "node scripts/vendor.mjs --check",
     "test": "node scripts/test_dashboard_feedback.cjs && node scripts/test_extension.mjs"
+  },
+  "dependencies": {
+    "dompurify": "3.5.2",
+    "markdown-it": "15.2.1"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
-    "dompurify": "3.5.2",
     "eslint": "10.10.0",
     "globals": "17.12.0",
-    "markdown-it": "15.2.1",
     "prettier": "3.9.6"
   }
 }

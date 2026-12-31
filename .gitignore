@@ -17,3 +17,4 @@ node_modules/
 /reports/
 /test-results/
 .tox/
+/assets/dashboard/dist/
