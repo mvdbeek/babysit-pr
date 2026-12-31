@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Deploy babysit-pr from this checkout: pull, restart, then update the workers.
+"""Deploy babysit-pr from this checkout: pull, build, restart, then update the workers.
 
 ``make deploy`` runs this in the checkout the live dashboard runs from. It
-fast-forwards ``main`` from ``origin``, has the dashboard restart the watcher daemon
+fast-forwards ``main`` from ``origin``, builds the dashboard's libraries, has the dashboard restart the watcher daemon
 and then itself (as the Services dialog does), waits for the new dashboard, and asks
 it to update every enabled worker it can update to the same commit (as the machine
 listing's Update does: ``provision_worker.sh --user-step`` there, then a skills sync).
 
-Everything after the pull goes through the dashboard's API, so it works from a shell
+Everything after the build goes through the dashboard's API, so it works from a shell
 that may not signal processes or use launchctl, such as one inside Agent Safehouse.
 Restarting the dashboard interrupts running cron jobs, so it refuses while one runs
 unless given ``--force``.
@@ -75,6 +75,13 @@ def pull():
     return after
 
 
+def build():
+    """The new commit's browser libraries, while the old dashboard still runs."""
+    script = str(ROOT / "scripts" / "build_dashboard.py")
+    if subprocess.run([sys.executable, "-I", script]).returncode:
+        raise Failed("The build failed; nothing was restarted")
+
+
 def refuse_running_jobs(url):
     running = [
         job["name"] for job in request(url, "/api/cron").get("jobs", []) if job.get("running")
@@ -136,7 +143,7 @@ def update_workers(url, sha):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Pull, restart, then update the workers.")
+    parser = argparse.ArgumentParser(description="Pull, build, restart, then update the workers.")
     parser.add_argument("--url", default="http://127.0.0.1:8765", help="the live dashboard")
     parser.add_argument(
         "--force", action="store_true", help="restart even while cron jobs are running"
@@ -147,6 +154,7 @@ def main(argv=None):
         if not args.force:
             refuse_running_jobs(url)
         sha = pull()
+        build()
         restart(url)
         update_workers(url, sha)
     except subprocess.CalledProcessError as exc:

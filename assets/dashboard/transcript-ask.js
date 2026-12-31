@@ -62,7 +62,13 @@
     }
     function render() {
       if (!current) return;
-      byId("turns").replaceChildren(...current.turns.map(turnNode));
+      // A settled exchange keeps its node, so what the reader opened in it stays open
+      // while the next answer streams.
+      const shown = current.turns.map((turn) => {
+        if (turn.waiting) return turnNode(turn);
+        return (turn.node ??= turnNode(turn));
+      });
+      byId("turns").replaceChildren(...shown);
       byId("heading").hidden = !current.turns.length;
       const busy = Boolean(current.asking);
       byId("send").hidden = busy;

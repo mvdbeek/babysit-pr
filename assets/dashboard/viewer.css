@@ -734,6 +734,69 @@ button.ws-live-settings:not(:disabled)::after {
 .ws-md th {
   background: var(--th-md);
 }
+.ws-md [align="center"] {
+  text-align: center;
+}
+.ws-md [align="right"] {
+  text-align: right;
+}
+/* A picture from the artefact share; it links to the file at its full size. */
+.ws-md .md-image {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: top;
+}
+.ws-md .md-image img {
+  display: block;
+  max-width: 100%;
+  max-height: 480px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+/* The Markdown libraries are not built. */
+.md-plain {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* Written as a tag, it stands in no paragraph. */
+.ws-md > .md-image {
+  display: block;
+  width: fit-content;
+  margin: 0 0 10px;
+}
+/* One size for all until loaded: viewer.js holds the reading position when it changes. */
+.ws-md .md-image img.md-loading {
+  width: 240px;
+  height: 160px;
+  background: var(--faint);
+}
+.ws-md details {
+  margin: 0 0 10px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.ws-md details > summary {
+  cursor: pointer;
+}
+.ws-md details[open] > summary {
+  margin-bottom: 8px;
+}
+.ws-md details > :last-child {
+  margin-bottom: 0;
+}
+.ws-md kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--faint);
+  font:
+    12px ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+}
 .ws-tool pre,
 .ws-agent-screen {
   margin: 0;

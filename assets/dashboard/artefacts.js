@@ -11,6 +11,8 @@
     return element;
   }
   const web = (url) => /^https?:\/\//.test(url || "");
+  // What a transcript shows as a picture, by its name (IMAGES in workspace_artefacts.py).
+  const IMAGE = /\.(png|jpe?g|gif|webp|svg|avif)$/i;
   function plural(count, one, many) {
     return `${count} ${count === 1 ? one : many}`;
   }
@@ -38,6 +40,8 @@
   function create(host) {
     let offered = false;
     let asking = null;
+    // The share's address as a browser writes it, once known; null without one.
+    let base = null;
     // Whether the dashboard has a share: asked until it answers, then kept for the page.
     function offer() {
       if (asking) return asking;
@@ -48,6 +52,7 @@
         })
         .then((value) => {
           offered = value?.enabled === true;
+          base = web(value?.share) ? new URL(value.share).href : null;
           byId("ws-view-artefacts").hidden = !offered;
         })
         .catch(() => {
@@ -56,6 +61,21 @@
       return asking;
     }
     window.addEventListener("workspace-viewer-open", () => void offer());
+    // The address to load `url` from as a picture: an image file below the share, and
+    // nothing else, so a transcript cannot make the browser ask any other server. The
+    // URL parser resolves `..`; a query could ask dufs for more than the file.
+    function image(url) {
+      if (!base) return null;
+      let address;
+      try {
+        address = new URL(url);
+      } catch {
+        return null;
+      }
+      address.search = "";
+      address.hash = "";
+      return address.href.startsWith(base) && IMAGE.test(address.pathname) ? address.href : null;
+    }
     function source(mention) {
       const agent = mention.agent === "claude" ? "Claude" : "Codex";
       const button = node("button", undefined, "ws-artefact-source");
@@ -202,7 +222,7 @@
     function failed() {
       byId("ws-viewer-controls").replaceChildren(host.refreshButton());
     }
-    return { render, failed, offer, offered: () => offered };
+    return { render, failed, offer, offered: () => offered, image };
   }
   window.workspaceArtefacts = create;
 })();
