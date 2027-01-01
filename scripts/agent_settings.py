@@ -102,7 +102,7 @@ def transcript(session, kind):
     with _lock:
         file = _files.get(session)
     if file is None or not file.exists():
-        row = workspace_viewer.session_anywhere(session)
+        row = workspace_viewer.session_anywhere(session, recent=True)
         if row is None or row["agent"] != kind:
             return None
         file = Path(row["_file"])

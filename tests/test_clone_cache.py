@@ -168,3 +168,16 @@ def test_one_damaged_clone_does_not_stop_the_scan(clone, tmp_path, monkeypatch):
     shutil.move(clone, tmp_path / "elsewhere")
     manager.scan()
     assert clone not in manager.clones.known
+
+
+def test_a_clones_remotes_are_read_again_once_its_config_changed(clone, monkeypatch):
+    clones, reads, read = pw.Clones(), [], pw.file_remotes
+    monkeypatch.setattr(pw, "file_remotes", lambda git_dir: reads.append(1) or read(git_dir))
+    first = clones.remotes(clone)
+    # A scan keeps them for every clone it found, also those it then leaves out.
+    clones.keep([], [clone])
+    assert clones.remotes(clone) == first and len(reads) == 1
+    remote(clone, None)
+    assert clones.remotes(clone) == {**first, "upstream": "up/repo"} and len(reads) == 2
+    clones.keep([], [])
+    assert not clones.named and clones.remotes(clone.parent / "missing") == {}

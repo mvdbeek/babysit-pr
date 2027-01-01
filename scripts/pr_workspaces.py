@@ -333,6 +333,35 @@ def file_mark(path):
     return found.st_ino, found.st_size, found.st_mtime_ns, found.st_ctime_ns
 
 
+class Paths:
+    """``Path.resolve`` of many paths at one moment, as text.
+
+    Resolving looks at every folder above a path, and each look lets the other threads
+    run first: hundreds of checkouts cost a snapshot thousands of them. Most share a few
+    folders, so each of those is resolved once, and then only the last part is looked at.
+    One is made for each snapshot or scan, so nothing it says is older than that.
+    """
+
+    def __init__(self):
+        self.known: dict[str, str] = {}
+
+    def __call__(self, path):
+        path = str(path)
+        found = self.known.get(path)
+        if found is None:
+            folder, name = os.path.split(path)
+            if not os.path.isabs(path) or name in {"", ".", ".."}:
+                found = str(Path(path).resolve())
+            else:
+                if folder not in self.known:
+                    self.known[folder] = str(Path(folder).resolve())
+                found = os.path.join(self.known[folder], name)
+                if os.path.islink(found):
+                    found = str(Path(path).resolve())
+            self.known[path] = found
+        return found
+
+
 def small_file(path):
     """The text of a small regular file in a Git directory, which an agent may have
     written: never a link, nor a pipe that would be waited on. OSError otherwise."""
@@ -345,28 +374,49 @@ def small_file(path):
         os.close(descriptor)
 
 
-def clone_mark(root):
+class SmallFiles:
+    """``small_file`` with its ``file_mark``, read again only once the file changed: Git
+    replaces these files whole, so their marks change with them."""
+
+    def __init__(self):
+        self.known: dict[Path, tuple[tuple, str]] = {}
+
+    def __call__(self, path):
+        found = os.lstat(path)
+        mark = found.st_ino, found.st_size, found.st_mtime_ns, found.st_ctime_ns
+        known = self.known.get(path)
+        if known is None or known[0] != mark:
+            # Marked before it is read: changed meanwhile, it is read again next time.
+            known = self.known[path] = (mark, small_file(path))
+        return known[1], mark
+
+
+def clone_mark(root, read=None):
     """What ``clone_worktrees`` reads of the clone at ``root``, as marks of the files that
     hold it: its config, and where each of its checkouts is and what it has checked out.
 
     Equal marks mean an equal answer, without starting Git. None when that cannot be
     told: a ``.git`` that is no directory, or references kept in another format.
+    ``read`` is the ``SmallFiles`` kept from one scan to the next.
     """
+    read = read or SmallFiles()
     git_dir = Path(root) / ".git"
     try:
         if not stat.S_ISDIR(os.lstat(git_dir).st_mode) or os.path.lexists(git_dir / "reftable"):
             return None
 
         def head(directory):
-            text = small_file(directory / "HEAD")
+            text, _ = read(directory / "HEAD")
             if OBJECT_ID.fullmatch(text):
                 return text, None
             ref = text.removeprefix("ref: ")
             if not ref.startswith("refs/") or ".." in ref:
                 raise ValueError("Unexpected HEAD")
-            mark = file_mark(git_dir / ref)
-            # None while it is packed, or has no commit yet.
-            if mark and not OBJECT_ID.fullmatch(small_file(git_dir / ref)):
+            try:
+                sha, mark = read(git_dir / ref)
+            except (FileNotFoundError, NotADirectoryError):
+                return text, None  # It is packed, or has no commit yet.
+            if not OBJECT_ID.fullmatch(sha):
                 raise ValueError("A branch that names another one")
             return text, mark
 
@@ -377,13 +427,14 @@ def clone_mark(root):
         if os.path.isdir(git_dir / "worktrees"):
             for entry in sorted(os.scandir(git_dir / "worktrees"), key=lambda found: found.name):
                 # Git calls one whose checkout is gone prunable, unless it is locked.
-                place = small_file(Path(entry.path, "gitdir"))
+                place, _ = read(Path(entry.path, "gitdir"))
+                here = os.path.lexists(git_dir / "worktrees" / entry.name / place)
                 marks.append(
                     (
                         entry.name,
                         place,
-                        os.path.lexists(git_dir / "worktrees" / entry.name / place),
-                        os.path.lexists(Path(entry.path, "locked")),
+                        here,
+                        not here and os.path.lexists(Path(entry.path, "locked")),
                         head(Path(entry.path)),
                     )
                 )
@@ -402,9 +453,25 @@ class Clones:
 
     def __init__(self):
         self.known: dict[Path, tuple[float, list, tuple]] = {}
+        # What was read of each clone's small files, by clone: one thread reads a clone.
+        self.files: dict[Path, SmallFiles] = {}
+        # Each clone's ``file_remotes``, by the mark of its config.
+        self.named: dict[Path, tuple[tuple, dict]] = {}
+
+    def remotes(self, root):
+        """``file_remotes`` of the clone at ``root``, read again once its config changed."""
+        mark = file_mark(root / ".git" / "config")
+        if mark is None:
+            return {}
+        known = self.named.get(root)
+        if known is None or known[0] != mark:
+            known = self.named[root] = (mark, file_remotes(root / ".git"))
+        return known[1]
 
     def worktrees(self, root, wanted):
-        mark = clone_mark(root)  # Before Git reads: a change meanwhile is read again.
+        mark = clone_mark(
+            root, self.files.setdefault(root, SmallFiles())
+        )  # Before Git reads: a change meanwhile is read again.
         now = time.monotonic()
         known = self.known.get(root)
         if known and mark is not None and known[1] == mark and now - known[0] < CLONE_RECHECK:
@@ -417,18 +484,21 @@ class Clones:
             self.known.pop(root, None)
         return found
 
-    def keep(self, roots):
-        """Forget the clones a scan no longer looks at."""
-        for root in self.known.keys() - set(roots):
-            del self.known[root]
+    def keep(self, roots, found):
+        """Forget the clones a scan no longer looks at: those not among ``roots``, and
+        the names of those not among the ``found`` it chose them from."""
+        for kept, wanted in ((self.known, roots), (self.files, roots), (self.named, found)):
+            for root in kept.keys() - set(wanted):
+                del kept[root]
 
 
-def workspaces_by_path(inventory):
+def workspaces_by_path(inventory, resolve=None):
     """Herdr workspaces grouped by resolved checkout path, in listing order."""
+    resolve = resolve or Paths()
     spaces: dict[str, list] = {}
     for w in inventory["workspaces"]:
         if w.get("worktree"):
-            path = str(Path(w["worktree"]["checkout_path"]).resolve())
+            path = resolve(w["worktree"]["checkout_path"])
             spaces.setdefault(path, []).append(w)
     return spaces
 
@@ -595,6 +665,8 @@ def verified_head(pr, item):
     sha = pr.get("head_sha", "")
     if not re.fullmatch(r"[a-fA-F0-9]{40}", sha):
         return False
+    if sha.lower() == item.get("sha"):
+        return True  # HEAD itself: most checkouts are at their pull request's head.
     key = (item["common"], sha.lower(), item.get("sha") or "")
     known = ANCESTRY.get(key) if key[2] else None
     if known is not None:
@@ -1183,11 +1255,10 @@ class Workspaces:
     def scan(self):
         with self.inventory_lock:
             spaces = herdr("workspace", "list")["workspaces"]
-            roots = {
-                Path(w["worktree"]["repo_root"]).resolve() for w in spaces if w.get("worktree")
-            }
+            resolve = Paths()
+            roots = {Path(resolve(w["worktree"]["repo_root"])) for w in spaces if w.get("worktree")}
             if self.src.exists():
-                roots.update(p.resolve() for p in self.src.iterdir() if (p / ".git").is_dir())
+                roots.update(Path(resolve(p)) for p in self.src.iterdir() if (p / ".git").is_dir())
             items = {}
             clones = []
             wanted: set[str] = set()
@@ -1197,17 +1268,18 @@ class Workspaces:
             # starting git. Git resolves the rest: a root whose `.git` is a file (a linked
             # worktree), and a config whose remotes this simple reading misses (an include,
             # a comment after a section header).
+            there = roots
             roots = {
                 root
-                for root in roots
+                for root in there
                 if not (root / ".git").is_dir()
-                or not (remotes := file_remotes(root / ".git"))
+                or not (remotes := self.clones.remotes(root))
                 or wanted.intersection(remotes.values())
             }
             # Git spawns dominate, where a clone changed; several clones resolve concurrently, merged in path order.
             with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
                 found = pool.map(lambda root: self.clones.worktrees(root, wanted), sorted(roots))
-            self.clones.keep(roots)
+            self.clones.keep(roots, there)
             for result in found:
                 if not result:
                     continue
@@ -1219,7 +1291,7 @@ class Workspaces:
             # one still needs its checkout to be cleaned up. A removed checkout is history:
             # resolving it would only cost git calls.
             for path in {
-                str(Path(j["cwd"]).resolve())
+                resolve(j["cwd"])
                 for j in self.jobs()
                 if j.get("cwd") and j.get("machine") is None and os.path.isdir(j["cwd"])
             } - items.keys():
@@ -1282,10 +1354,11 @@ class Workspaces:
         watches = self.jobs()
         # (PR URL, checkout path, branch) per watch, indexed once rather than
         # rescanned for every target and checkout of a snapshot.
+        resolve = Paths()
         bound = {
             (
                 (w.get("url") or "").rstrip("/"),
-                str(Path(w.get("cwd") or "/missing").resolve()),
+                resolve(w.get("cwd") or "/missing"),
                 w.get("snapshot", {}).get("pr", {}).get("head_branch") or w.get("branch"),
             )
             for w in watches
@@ -1299,6 +1372,7 @@ class Workspaces:
             "watches": watches,
             "bound": bound,
             "bound_paths": bound_paths(bound),
+            "resolve": resolve,
         }
 
     def matches(self, pr, inventory, state=None):
@@ -1313,7 +1387,7 @@ class Workspaces:
         scratch = is_scratch(pr)
         repos = repositories(pr)
         linked_prs = (pr.get("linked_prs") or []) if issue else []
-        cwd = str(Path(pr["cwd"]).resolve()) if watch else None
+        cwd = (state.get("resolve") or Paths())(pr["cwd"]) if watch else None
         # Only checkouts the checks below can accept are examined (see checkout_index);
         # inventory order is kept.
         index = state.get("index") or checkout_index(inventory)
@@ -1529,9 +1603,10 @@ class Workspaces:
                 threading.Thread(target=self.refresh, daemon=True).start()
             inventory = self.inventory  # A scan replaces it; nothing changes it in place.
         described: dict[str, dict] = {"prs": {}, "issues": {}, "watches": {}, "sentry": {}}
+        state = self.state()
         state = {
-            **self.state(),
-            "spaces": workspaces_by_path(inventory),
+            **state,
+            "spaces": workspaces_by_path(inventory, state["resolve"]),
             "index": checkout_index(inventory),
         }
         for target in self.targets():

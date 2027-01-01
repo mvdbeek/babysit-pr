@@ -7,6 +7,7 @@ import json
 import subprocess
 import threading
 import time
+from pathlib import Path
 from unittest.mock import Mock
 
 import pr_workspaces as pw
@@ -32,6 +33,38 @@ def test_ancestry_cache_overflow_keeps_the_new_answer(monkeypatch):
     assert pw.verified_head(pr, item) is True
     assert pw.ANCESTRY == {("/work/repo/.git", SHA, "b" * 40): True}
     assert pw.verified_head(pr, item) is True and len(calls) == 1
+
+
+def test_a_checkout_at_its_pull_requests_head_is_known_without_git(monkeypatch):
+    monkeypatch.setattr(pw, "ANCESTRY", {})
+    monkeypatch.setattr(pw, "git", lambda *args: pytest.fail(f"git {args}"))
+    pr = {"repo": "base/repo", "head_repo": "fork/repo", "head_branch": "feature"}
+    item = {"branch": "feature", "remotes": ["fork/repo"], "upstream": None, "sha": SHA}
+    assert pw.verified_head({**pr, "head_sha": SHA.upper()}, item) is True
+    assert pw.verified_head({**pr, "head_sha": SHA, "head_branch": "other"}, item) is False
+
+
+def test_paths_resolves_as_pathlib_does_looking_at_shared_folders_once(tmp_path, monkeypatch):
+    real = tmp_path.resolve() / "real"
+    (real / "deep").mkdir(parents=True)
+    (tmp_path / "linked").symlink_to(real)
+    (real / "link").symlink_to("deep")
+    (real / "loop").symlink_to("loop")
+    given = [
+        *(real / name for name in ("deep", "link", "missing", "missing/below", "deep/..", ".")),
+        *(tmp_path / "linked" / name for name in ("deep", "link", "missing", "../linked/deep")),
+        *(f"{tmp_path}/linked/", f"{real}//deep", f"{real}/./link", "/", "/missing", "here", ""),
+    ]
+    resolve = pw.Paths()
+    for path in [*given, *given]:
+        assert resolve(path) == str(Path(path).resolve()), path
+    # Of many paths in one folder, only their last parts are looked at.
+    looks, resolved = [], pw.Path.resolve
+    monkeypatch.setattr(pw.Path, "resolve", lambda self: looks.append(self) or resolved(self))
+    resolve = pw.Paths()
+    for name in range(20):
+        resolve(real / str(name))
+    assert looks == [real]
 
 
 class Listed:

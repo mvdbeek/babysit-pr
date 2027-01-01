@@ -933,7 +933,8 @@ def files_anywhere(session):
     files = [
         ("claude", file)
         for home in claude_accounts.homes()
-        for file in (home / "projects").glob(f"*/{session}.jsonl")
+        for folder in names_in(home / "projects")
+        if os.path.exists(file := home / "projects" / folder / f"{session}.jsonl")
     ]
     # A rollout is named rollout-STARTED-SESSION.jsonl.
     files += [
