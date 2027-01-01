@@ -874,6 +874,93 @@ def test_a_workers_kept_transcript_shows_while_newer_entries_are_read(
     expect(page.locator("#ws-viewer-error")).to_have_text("")
 
 
+def kept_then(page, port):
+    """Open the worker row's transcript in the Workspaces tab."""
+    page.goto(f"http://127.0.0.1:{port}/#workspaces")
+    line = page.locator("#ws-list tr").filter(has=page.get_by_text("feature", exact=True))
+    line.get_by_role("button", name="Transcript", exact=True).click()
+    return page.locator("#ws-viewer-content")
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("how", ["fails", "refresh"])
+def test_a_kept_session_never_stands_in_for_a_newer_one(
+    page, worker, dashboard_site, monkeypatch, how
+):
+    port, remote = dashboard_site
+    key = quote(remote["key"], safe="")
+    for session in (CLAUDE_SID, CODEX_SID):
+        request(port, f"/api/workspace-transcript?key={key}&session={session}")
+    fresh = claude_file(worker.host, worker.checkout, str(uuid.UUID(int=7)))
+    fresh.write_text(jsonl(claude_turn("user", worker.checkout, "Newest")))
+    with wv._lock:
+        wv._sessions.clear()
+    answer, calls, read_there = threading.Event(), [], wv.remote_transcript
+
+    def slow(*args, **kwargs):
+        calls.append(args)
+        if len(calls) == 1:
+            assert answer.wait(20)
+            if how == "fails":
+                raise ValueError("Mac mini did not answer")
+        return read_there(*args, **kwargs)
+
+    monkeypatch.setattr(wv, "remote_transcript", slow)
+    content = kept_then(page, port)
+    expect(page.locator("#ws-viewer-meta")).to_contain_text("checking for newer messages")
+    if how == "refresh":
+        page.locator("#ws-viewer-controls").get_by_role("button", name="Refresh").click()
+        expect(content).to_contain_text("Newest")
+    answer.set()
+    if how == "fails":
+        expect(page.locator("#ws-viewer-error")).to_contain_text("did not answer")
+        expect(content.locator(".ws-transcript")).to_be_visible()
+    # The next poll looks for the newest again, and the menu lists it with the others.
+    expect(content).to_contain_text("Newest", timeout=15000)
+    expect(page.get_by_label("Session", exact=True).locator("option")).to_have_count(3)
+    expect(page.locator("#ws-viewer-error")).to_have_text("")
+
+
+@pytest.mark.browser
+def test_what_changed_far_back_since_a_page_was_kept_is_shown(page, worker, dashboard_site):
+    port, remote = dashboard_site
+    key = quote(remote["key"], safe="")
+
+    def turn(role, block):
+        message = {"role": role, "content": [block]}
+        return {"type": role, "cwd": str(worker.checkout), "message": message}
+
+    def call(n):
+        tool = {"type": "tool_use", "id": f"t{n}", "name": "Bash", "input": {"command": f"run {n}"}}
+        return turn("assistant", tool)
+
+    def result(n):
+        return turn("user", {"type": "tool_result", "tool_use_id": f"t{n}", "content": f"OUT{n}."})
+
+    worker.claude.write_text(
+        jsonl(claude_turn("user", worker.checkout, "Go"), *map(call, range(30)))
+    )
+    later = time.time() + 5
+    os.utime(worker.claude, (later, later))
+    # Only this session is kept; the worker lists another.
+    request(port, f"/api/workspace-transcript?key={key}&session={CLAUDE_SID}")
+    with worker.claude.open("a") as file:
+        file.write(jsonl(*map(result, range(30))))
+    os.utime(worker.claude, (later, later))
+    with wv._lock:
+        wv._sessions.clear()
+    answers = []
+    page.on("response", lambda r: "workspace-transcript" in r.url and answers.append(r))
+    content = kept_then(page, port)
+    expect(page.get_by_label("Session", exact=True).locator("option")).to_have_count(2)
+    text = content.evaluate("element => element.textContent")
+    assert all(f"OUT{n}." in text for n in range(30))
+    kept, whole = answers[:2]
+    assert kept.url.endswith("&kept=1") and whole.url == kept.url.removesuffix("&kept=1")
+    # Only what changed was sent.
+    assert whole.headers["x-babysit-delta"] == kept.headers["x-babysit-version"]
+
+
 # Hostile workers and session stores ----------------------------------------------
 
 

@@ -380,36 +380,36 @@
         const first = !current.data && !Object.keys(options).length && (jump ?? null) === null;
         // Pictures are shown from the share, so whether there is one comes first.
         let [data] = await Promise.all([
-          read({
-            before: options.before,
-            after: options.after,
-            later: options.later,
-            around: jump ?? undefined,
-            kept: first && onWorker(current.entry) ? 1 : undefined,
-          }),
+          // A kept page is only ever followed by the whole newest one, never added to: its
+          // entries may be numbered otherwise by now, or be another session's.
+          current.data?.kept
+            ? read({})
+            : read({
+                before: options.before,
+                after: options.after,
+                later: options.later,
+                around: jump ?? undefined,
+                kept: first && onWorker(current.entry) ? 1 : undefined,
+              }),
           artefacts.offer(),
         ]);
         if (token !== viewerRequest || viewer !== current) return;
-        let after = options.after;
         if (data.kept) {
-          const shown = data;
-          const chosen = current.session;
-          current.data = shown;
-          current.session = shown.session.id;
-          renderTranscript(shown, true);
+          // `current.session` stays as it was chosen: a newer one may have started.
+          current.data = data;
+          renderTranscript(data, true);
           byId("ws-viewer-meta").textContent += " · checking for newer messages…";
-          // The session is named only if it was chosen: a newer one may have started.
-          after = Math.max(shown.start, shown.total - 20);
-          data = await read({ session: chosen, after });
+          // Whole, but sent as what changed since the kept page (polls.js).
+          data = await read({});
           if (token !== viewerRequest || viewer !== current) return;
-          if (data.session?.id !== shown.session.id) {
-            data = await read({ session: chosen });
-            if (token !== viewerRequest || viewer !== current) return;
-            after = undefined;
-          }
         }
         current.session = data.session ? data.session.id : null;
-        if (after !== undefined && current.data && data.start === after) {
+        if (current.data?.kept) {
+          replaceKept(data);
+          // What was asked for while the kept page showed is read on from the new one.
+          if (options.before !== undefined && data.start > (data.first || 0))
+            void loadViewer({ before: data.start });
+        } else if (options.after !== undefined && current.data && data.start === options.after) {
           mergeTranscript(data);
         } else if (options.before !== undefined && current.data) {
           prependTranscript(data);
@@ -916,6 +916,24 @@
     if (data.start + data.entries.length < data.total) content.append(laterButton(data));
     syncInteraction();
     if (follow) byId("ws-viewer").scrollTop = byId("ws-viewer").scrollHeight;
+  }
+  // The worker's answer in place of the kept page, leaving the reader where they were.
+  function replaceKept(data) {
+    const same = viewer.data.session.id === data.session?.id;
+    const position = same ? readingPosition() : { end: true };
+    const opened = viewer.nodes.flatMap((item, index) =>
+      same && item.open ? [viewer.data.start + index] : [],
+    );
+    viewer.data = data;
+    renderTranscript(data, Boolean(position?.end));
+    for (const index of opened) {
+      const item = viewer.nodes[index - data.start];
+      if (item?.tagName !== "DETAILS") continue;
+      item.open = true;
+      const group = item.closest(".ws-tool-group");
+      if (group) group.open = true;
+    }
+    restorePosition(position);
   }
   // The live question box depends on the transcript; it is redrawn only while it is the
   // agents' box being shown, not a message standing in for it.

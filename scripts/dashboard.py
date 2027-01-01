@@ -977,8 +977,10 @@ class Handler(BaseHTTPRequestHandler):
         # Small ones are not worth it, but a stream follows only answers with a version.
         worth = len(text) >= poll_delta.MIN_SIZE or self.path in event_stream.POLLED
         if base and code == 200 and self.command == "GET" and worth:
-            name, held = poll_delta.version(text), self.server.answers.get(self.path, base)
-            self.server.answers.keep(self.path, name, text)
+            # A transcript's kept page and the whole one after it are versions of one answer.
+            path = self.path.removesuffix("&kept=1")
+            name, held = poll_delta.version(text), self.server.answers.get(path, base)
+            self.server.answers.keep(path, name, text)
             headers += [("X-Babysit-Version", name), ("X-Babysit-Length", str(len(text)))]
             if held is not None:
                 changes = json.dumps(poll_delta.delta(held, text))
