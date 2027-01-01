@@ -378,13 +378,14 @@ class Store:
             ).fetchall()
         return [public(row) for row in rows]
 
-    def latest(self):
-        """Every reviewed pull request's newest review, by `owner/repo#number` (lowercase)."""
+    def latest(self, keys=None):
+        """Every reviewed pull request's newest review, by `owner/repo#number` (lowercase);
+        only those in ``keys``, when given."""
         found = {}
         with self.db() as db:
             for row in db.execute("SELECT * FROM reviews ORDER BY date, modified"):
-                found[f"{row['repo'].lower()}#{row['number']}"] = public(row)
-        return found
+                found[f"{row['repo'].lower()}#{row['number']}"] = row
+        return {key: public(row) for key, row in found.items() if keys is None or key in keys}
 
     def heads(self, source="sweep"):
         """{`owner/repo#number` (lowercase): [reviewed heads]} for one source: what the
@@ -422,9 +423,9 @@ class Reviews:
         self.refresh()
         return self.store.reviews(repo, number)
 
-    def latest(self):
+    def latest(self, keys=None):
         self.refresh()
-        return self.store.latest()
+        return self.store.latest(keys)
 
     def heads(self):
         self.refresh()

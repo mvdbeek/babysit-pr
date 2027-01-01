@@ -7,7 +7,7 @@ Run it from a dashboard cron job: an agent job whose prompt is _Run the babysit-
 The dashboard keeps the sweep's settings and its record of finished reviews:
 
 - `GET /api/review-sweep` returns the settings. You edit them in `review-sweep.json` under the dashboard's home (`scripts/sweep_settings.py` documents each field); the API does not change them, because the notes become every reviewer's instructions and agents that read untrusted pull requests can reach the API.
-- `GET /api/agent-reviews` returns reviews. `?url=<pull request>` gives one pull request's reviews, newest first, and `?heads=1` the heads the sweep reviewed. `POST /api/agent-reviews` records one finished review. Its report must be a file in the settings' `out` folder (not a link); the dashboard reads the verdict and findings from it, never from the request.
+- `GET /api/agent-reviews` returns reviews. `?url=<pull request>` gives one pull request's reviews, newest first, `?heads=1` the heads the sweep reviewed, and `?listed=1` the newest review of each pull request on the PRs page. `POST /api/agent-reviews` records one finished review. Its report must be a file in the settings' `out` folder (not a link); the dashboard reads the verdict and findings from it, never from the request.
 
 Recorded reviews show on the PR list's review column, and on GitHub through the browser extension (references/browser-extension.md).
 

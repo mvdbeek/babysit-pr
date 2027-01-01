@@ -1053,3 +1053,19 @@ def test_tail_never_follows_a_folder_swapped_for_a_symlink(worker, monkeypatch, 
     monkeypatch.setattr(remote_probe.os.path, "realpath", racing)
     with pytest.raises(ValueError, match="Not a session transcript"):
         remote_probe._host_tail(checked, None, 0, 100)
+
+
+def test_a_workers_sessions_and_forks_are_asked_for_at_once(monkeypatch):
+    both = threading.Barrier(2, timeout=10)
+
+    def listing(*names):
+        def answer(home, machine, path):
+            both.wait()  # Broken, and so raising, unless the other is asked meanwhile.
+            return list(names)
+
+        return answer
+
+    monkeypatch.setattr(wv, "remote_sessions", listing("session"))
+    monkeypatch.setattr(wv, "remote_forks", listing("fork"))
+    monkeypatch.setattr(wv, "with_kept", lambda listed, machine, root: listed)
+    assert wv.remote_kept(None, SimpleNamespace(id="mini"), "/src/x") == ["session", "fork"]

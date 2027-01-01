@@ -3649,7 +3649,9 @@ def test_the_pr_list_shows_the_newest_agent_review(page, dashboard_site):
     }
     key = f"{pr['repo'].lower()}#{pr['number']}"
     reviews = {key: review}
-    page.route("**/api/agent-reviews", lambda route: route.fulfill(json={"reviews": reviews}))
+    page.route(
+        "**/api/agent-reviews?listed=1", lambda route: route.fulfill(json={"reviews": reviews})
+    )
     page.goto(url + "/#prs")
     chip = page.locator("#pr-list tr").first.locator(".pr-agent-review")
     expect(chip).to_have_text("Agent: changes needed")

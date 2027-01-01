@@ -265,6 +265,13 @@ def test_indexed_matching_equals_the_full_scan(manager, monkeypatch):
         checkout("/headless/watch", ["base/repo"], "feature"),
         checkout("/src/worktrees/repo/scratch", ["base/repo"], "my-branch"),
         checkout("/src/norepo", [], "issue-12"),
+        checkout("/src/detached", ["base/repo"], None),
+        checkout(
+            "/src/worktrees/repo/renamed",
+            ["base/repo", "fork/repo"],
+            "local-name",
+            upstream=["fork/repo", "feature"],
+        ),
     ]
     inventory = {
         "checkouts": checkouts,
@@ -302,6 +309,8 @@ def test_indexed_matching_equals_the_full_scan(manager, monkeypatch):
             "head_branch": "feature",
             "head_sha": SHA,
         },
+        # Its head was deleted: a detached checkout is suggested.
+        {**pr, "id": "PR_gone", "number": 10, "head_repo": None, "head_branch": None},
         {"id": "I_12", "kind": "issue", "repo": "base/repo", "number": 12, "linked_prs": []},
         {
             "id": "I_13",
@@ -344,7 +353,7 @@ def test_indexed_matching_equals_the_full_scan(manager, monkeypatch):
     indexed = {**common, "index": pw.checkout_index(inventory)}
     full = {
         **common,
-        "index": {key: Everything(len(checkouts)) for key in ("path", "remote", "number")},
+        "index": {key: Everything(len(checkouts)) for key in pw.checkout_index(inventory)},
     }
     found = 0
     for target in targets:

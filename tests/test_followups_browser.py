@@ -89,6 +89,27 @@ def polls(page: Page, times: int = 3) -> None:
         settle(page)
 
 
+def test_ended_watches_stay_listed_while_polls_leave_them_out(page: Page, dashboard_site) -> None:
+    url, _ = dashboard_site
+    answers = []
+
+    def status(route):
+        response = route.fetch()
+        answers.append(response.json())
+        route.fulfill(response=response)
+
+    page.route("**/api/status", status)
+    pause_clock(page)
+    page.goto(url + "/#watcher")
+    page.locator("#show-ended").click()
+    ended = page.get_by_role("button", name="test/merged, feature,", exact=False)
+    expect(ended).to_be_visible()
+    polls(page)
+    wait_for(page, lambda: answers[-1].get("ended_unchanged"))
+    assert "closed" not in {job["id"] for job in answers[-1]["jobs"]}
+    expect(ended).to_be_visible()
+
+
 def test_ended_watch_loads_ci_details_once_when_shown(page: Page, watches) -> None:
     watches["state"]["hold"] = True
     select(page, "test/merged")

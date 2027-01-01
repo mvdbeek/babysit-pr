@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import dashboard
 import pytest
@@ -133,6 +134,15 @@ def test_a_review_is_recorded_and_answered(server):
         "heads": {"galaxyproject/galaxy#25013": ["c44befd502b"]}
     }
     assert "galaxyproject/galaxy#25013" in call(server, "/api/agent-reviews")[1]["reviews"]
+    # The PRs page asks only for what it lists; before its first sync, for everything.
+    listed = {"synced_at": None, "prs": []}
+    server.overview = SimpleNamespace(snapshot=lambda: listed)
+    path = "/api/agent-reviews?listed=1"
+    assert "galaxyproject/galaxy#25013" in call(server, path)[1]["reviews"]
+    listed["synced_at"] = 1.0
+    assert call(server, path)[1]["reviews"] == {}
+    listed["prs"] = [{"repo": "GalaxyProject/galaxy", "number": 25013}]
+    assert list(call(server, path)[1]["reviews"]) == ["galaxyproject/galaxy#25013"]
     # A browser on another site cannot record one.
     assert call(server, "/api/agent-reviews", review, "settings")[0] == 404
     assert call(server, "/api/agent-reviews?url=https://example.com/x")[0] == 400

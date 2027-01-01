@@ -130,6 +130,17 @@ def test_ended_watches_omit_ci_details_from_the_poll_but_keep_their_result(tmp_p
         for k, v in jobs["job-2"].items()
         if k not in {"check_details", "failed_jobs", "details_omitted"}
     }
+    # A page that holds the ended watches gets the others, until an ended one changes.
+    first = json.loads(ask(conn, "GET", "/api/status")[2])
+    assert {item["id"] for item in first["jobs"]} == set(jobs) and "ended_unchanged" not in first
+    known = {"X-Babysit-Ended": first["ended"]}
+    again = json.loads(ask(conn, "GET", "/api/status", headers=known)[2])
+    assert {item["id"] for item in again["jobs"]} == {"job-1", "job-4"}
+    assert again["ended_unchanged"] is True and again["ended"] == first["ended"]
+    queue(tmp_path, [{**job(3, "stopped", checks(3)), "summary": "Cancelled again"}])
+    changed = json.loads(ask(conn, "GET", "/api/status", headers=known)[2])
+    assert {item["id"] for item in changed["jobs"]} == set(jobs)
+    assert changed["ended"] != first["ended"] and "ended_unchanged" not in changed
     for path in ("/api/watch?id=missing", "/api/watch"):
         code, _, body = ask(conn, "GET", path)
         assert (code, json.loads(body)) == (404, {"error": "Unknown watch"})
