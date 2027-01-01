@@ -10,6 +10,11 @@
   const WANTED = 60000;
   // The server ends a round every two seconds; later than this, polls ask for themselves.
   const LATE = 10000;
+  // Asked again sooner than this, something at work is being followed (a launch, a running
+  // job): the stream shares answers for five seconds, so these polls ask for themselves.
+  const FAST = 4000;
+  // A stream that ended sooner did not end of old age.
+  const SHORT = 60000;
   const original = window.fetch.bind(window);
   // {version, text} by address, newest used last.
   const answers = new Map();
@@ -55,7 +60,9 @@
   // Opens the stream, or opens it again once it lacks an address the page polls.
   function follow() {
     if (!offered || timer || document.hidden || !window.ReadableStream) return;
-    const lacking = wanted().some((path) => !stream?.paths.has(path));
+    const lacking = wanted().some(
+      (path) => !stream?.paths.has(path) || (path === "/api/status" && stream.ended !== ended),
+    );
     if (!lacking) return;
     timer = setTimeout(
       () => {
@@ -72,6 +79,8 @@
     // `gone` addresses stay listed, so they are not asked for again and again.
     const mine = { paths, gone: new Set(), ended, controller: new AbortController() };
     mine.at = mine.actions = 0;
+    mine.skew = Infinity;
+    const opened = Date.now();
     stream = mine;
     const query = new URLSearchParams({
       held: [...paths].map(([path, answer]) => `${path}@${answer.version}`).join(","),
@@ -94,6 +103,7 @@
         if (stream !== mine) return;
         for (const event of events) receive(mine, JSON.parse(event.slice("data: ".length)));
       }
+      if (Date.now() - opened < SHORT) throw Error("Ended early");
       wait = 0; // Ended after its time, as it does: followed again at once.
     } catch {
       wait = Math.min(60000, Math.max(5000, wait * 2));
@@ -108,8 +118,11 @@
   function receive(mine, event) {
     if (event.actions !== undefined) {
       mine.actions = event.actions;
-      mine.at = Date.now();
-      wait = 0;
+      // When it was sent, by this clock: on a slow connection rounds queue up on their way,
+      // and the quickest one tells how far the clocks are apart.
+      const sent = event.time * 1000;
+      mine.skew = Math.min(mine.skew, Date.now() - sent);
+      mine.at = sent + mine.skew;
       return;
     }
     const { path, version } = event;
@@ -149,14 +162,17 @@
     if (typeof input !== "string" || !input.startsWith("/api/")) return original(input, init);
     if ((init.method ?? "GET") !== "GET") return act(input, init);
     const headers = new Headers(init.headers);
+    if (input === "/api/status") ended = headers.get("X-Babysit-Ended");
+    const fast = Date.now() - (asked.get(input) ?? 0) < FAST;
     if (!input.includes("?")) asked.set(input, Date.now());
-    const known = followed(input, headers);
+    const known = fast ? null : followed(input, headers);
     if (known !== null)
       return new Response(known, { headers: { "Content-Type": "application/json" } });
-    if (input === "/api/status") ended = headers.get("X-Babysit-Ended");
     const held = answers.get(input);
     headers.set("X-Babysit-Base", held?.version ?? "none");
     const response = await original(input, { ...init, headers });
+    // An address asked to refresh counts as an action.
+    acted = Math.max(acted, Number(response.headers.get("X-Babysit-Actions")) || 0);
     const version = response.headers.get("X-Babysit-Version");
     if (!response.ok || !version) return response;
     let text = await response.text();

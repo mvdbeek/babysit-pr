@@ -17,21 +17,26 @@ import zlib
 
 import poll_delta
 
-# Seconds an answer is shared before it is computed again: about as often as pages poll it.
-INTERVALS = {
-    "/api/status": 5,
-    "/api/attention": 5,
-    "/api/tags": 5,
-    "/api/agents": 5,
-    "/api/cron": 5,
-    "/api/workspace-overview": 5,
-    "/api/sentry": 5,
-    "/api/prs": 5,
-    "/api/issues": 5,
-    "/api/workspaces": 15,
-    "/api/machines": 15,
-    "/api/scheduled-tasks": 15,
-}
+POLLED = frozenset(
+    f"/api/{name}"
+    for name in (
+        "agents",
+        "attention",
+        "cron",
+        "issues",
+        "machines",
+        "prs",
+        "scheduled-tasks",
+        "sentry",
+        "status",
+        "tags",
+        "workspace-overview",
+        "workspaces",
+    )
+)
+# Seconds an answer is shared before it is computed again. Pages that poll faster than this,
+# to follow something at work, ask for themselves (polls.js).
+INTERVAL = 5.0
 ROUND = 2.0
 # A page opens another afterwards, so its sign-in is checked again.
 LIFETIME = 300.0
@@ -61,24 +66,40 @@ class Feed:
         self.texts: dict[tuple[str, str | None], tuple[float, int, str]] = {}
         self.slots = threading.BoundedSemaphore(MAX_STREAMS)
 
-    def text(self, path, ended, actions):
-        """An answer that includes at least the first ``actions`` actions."""
-        key = (path, ended if path == "/api/status" else None)
+    @staticmethod
+    def key(path, ended):
+        return path, ended if path == "/api/status" else None
+
+    def text(self, path, ended, actions, since=0.0):
+        """An answer computed after ``since``, including at least the first ``actions``."""
+        key = self.key(path, ended)
         with self.lock:
             lock = self.locks.setdefault(key, threading.Lock())
         with lock:
-            kept = self.texts.get(key)
-            if kept and time.monotonic() - kept[0] < INTERVALS[path] and kept[1] >= actions:
+            with self.lock:
+                kept = self.texts.get(key)
+            if (
+                kept
+                and time.monotonic() - kept[0] < INTERVAL
+                and kept[0] >= since
+                and kept[1] >= actions
+            ):
                 return kept[2]
             started = time.monotonic()
             text = json.dumps(self.compute(path, ended))
-            with self.lock:
-                self.texts[key] = (started, actions, text)
-                # A token of ended watches no page names any more.
-                for old in [k for k, v in self.texts.items() if started - v[0] > LIFETIME]:
-                    del self.texts[old]
-                    self.locks.pop(old, None)
+            self.put(path, ended, started, actions, text)
             return text
+
+    def put(self, path, ended, started, actions, text):
+        """Share an answer whose computing began at ``started``, unless a later one is kept:
+        also one a page asked for, so no stream goes back behind it."""
+        with self.lock:
+            kept = self.texts.get(self.key(path, ended))
+            if kept is None or kept[0] <= started:
+                self.texts[self.key(path, ended)] = (started, actions, text)
+            # Above all those of tokens of ended watches no page names any more.
+            for old in [k for k, v in self.texts.items() if started - v[0] > LIFETIME]:
+                del self.texts[old]
 
 
 class Writer:
@@ -96,17 +117,21 @@ class Writer:
         self.stream.flush()
 
 
-def run(server, writer, held, ended, pause=time.sleep):
-    """Send ``held`` ({path: the version the page has}) as they change, until LIFETIME."""
+def run(server, writer, held, ended, allowed):
+    """Send ``held`` ({path: the version the page has}) as they change, until LIFETIME or
+    until ``allowed(path)`` refuses one: the page then asks, and is told why."""
     texts = {path: server.answers.get(path, version) for path, version in held.items()}
     versions = dict(held)
-    stop = time.monotonic() + LIFETIME
-    while versions and time.monotonic() < stop:
+    # What was shared before may be older than what the page holds.
+    opened = time.monotonic()
+    while versions and time.monotonic() - opened < LIFETIME:
+        if not all(map(allowed, versions)):
+            return
         actions = server.actions.count  # Read first: what is computed next includes them.
         events = []
         for path in list(versions):
             try:
-                text = server.feed.text(path, ended, actions)
+                text = server.feed.text(path, ended, actions, opened)
             except Exception:
                 # Asked for as before, which says what is wrong.
                 del versions[path]
@@ -125,5 +150,5 @@ def run(server, writer, held, ended, pause=time.sleep):
             server.answers.keep(path, version, text)
             texts[path], versions[path] = text, version
             events.append(event)
-        writer.send([*events, {"actions": actions}])
-        pause(ROUND)
+        writer.send([*events, {"actions": actions, "time": time.time()}])
+        time.sleep(ROUND)

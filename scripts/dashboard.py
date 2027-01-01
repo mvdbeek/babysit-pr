@@ -197,6 +197,9 @@ ACTIONS = frozenset(
         "mcp-app",
     }
 )
+# Actions after which a page need not wait for newer polled answers: frequent, and they
+# change none. Other machines and the extension (no header) are not waited for either.
+UNCOUNTED = frozenset({None, "workspace-keys", "voice-log"})
 # Every API route this dashboard answers: the report names only these, so anonymous
 # requests cannot grow it.
 API_ROUTES = frozenset(
@@ -533,10 +536,11 @@ def without_known_ended(value, known):
     return value
 
 
-def polled_answer(server, path, ended=None):
-    """What a page polls at ``path`` (event_stream.INTERVALS), by request or by stream.
+def polled_answer(server, path, ended=None, fresh=False):
+    """What a page polls at ``path`` (event_stream.POLLED), by request or by stream.
 
     ``ended`` is the token of the ended watches the page holds (``without_known_ended``).
+    ``fresh`` computes the attention feed again instead of sharing it for seconds.
     """
     if path == "/api/status":
         value = without_known_ended(status(server.home), ended)
@@ -544,7 +548,7 @@ def polled_answer(server, path, ended=None):
             value["auth"] = server.auth.summary()
         return value
     if path == "/api/attention":
-        return server.attention.get()
+        return server.attention.get(fresh=fresh)
     if path == "/api/tags":
         return server.tag_snapshot()
     if path == "/api/agents":
@@ -732,7 +736,7 @@ class DashboardServer(ThreadingHTTPServer):
         # Whether pages are offered the event stream instead of polling (serve() does).
         self.streams = streams
         self.actions = event_stream.Actions()
-        self.feed = event_stream.Feed(functools.partial(polled_answer, self))
+        self.feed = event_stream.Feed(functools.partial(polled_answer, self, fresh=True))
         self.triage = attention.Triage(home)
         self.attention = attention.Cached(self.attention_feed)
         self.overview = overview
@@ -932,7 +936,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Access-Control-Expose-Headers", "X-Babysit-Extension-Version")
             if vary:
                 self.send_header("Vary", ", ".join(vary))
-            if self.command == "POST" and self.headers.get("X-Babysit-Action"):
+            if self.command == "POST" and self.headers.get("X-Babysit-Action") not in UNCOUNTED:
                 # Answers computed from here on include what this action did.
                 self.send_header("X-Babysit-Actions", str(self.server.actions.finished()))
             for name, value in headers:
@@ -955,13 +959,17 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
 
     def send_json(self, code, value):
-        text, headers = json.dumps(value), []
+        self.send_text(code, json.dumps(value))
+
+    def send_text(self, code, text, headers=()):
+        """Send JSON ``text``, or how it differs from what the page holds."""
+        headers = list(headers)
         # A page that can rebuild an answer is sent what changed since the one it holds.
         base = self.headers.get("X-Babysit-Base")
         if base and code == 200 and self.command == "GET" and len(text) >= poll_delta.MIN_SIZE:
             name, held = poll_delta.version(text), self.server.answers.get(self.path, base)
             self.server.answers.keep(self.path, name, text)
-            headers = [("X-Babysit-Version", name), ("X-Babysit-Length", str(len(text)))]
+            headers += [("X-Babysit-Version", name), ("X-Babysit-Length", str(len(text)))]
             if held is not None:
                 changes = json.dumps(poll_delta.delta(held, text))
                 if len(changes) < len(text):
@@ -1967,19 +1975,24 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("Supply the answers held, once")
         held = dict(part.split("@", 1) for part in given["held"][0].split(",") if "@" in part)
         auth = self.server.auth
-        held = {
-            path: version
-            for path, version in held.items()
-            if path in event_stream.INTERVALS
-            # A key may be limited to some of them.
-            and not (
-                auth
-                and auth.enforce
-                and not auth.decide("GET", path, self.headers, self.secure_host()).allowed
+
+        def allowed(path):
+            """Asked again every round: a session ends, and a key may cover only some."""
+            return not self.fenced() and (
+                not auth
+                or not auth.enforce
+                or auth.decide("GET", path, self.headers, self.secure_host()).allowed
             )
-        }
-        if not held or not self.server.streams or not self.server.feed.slots.acquire(False):
+
+        held = {path: version for path, version in held.items() if path in event_stream.POLLED}
+        if not held or not self.server.streams:
             self.send_body(204, b"", "text/event-stream")
+            return
+        if not all(map(allowed, held)):
+            self.send_json(403, {"error": "These addresses may not be followed"})
+            return
+        if not self.server.feed.slots.acquire(False):
+            self.send_json(503, {"error": "Too many pages follow the dashboard"})
             return
         try:
             self.started = self.close_connection = True
@@ -1993,7 +2006,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Encoding", "gzip")
             self.end_headers()
             writer = event_stream.Writer(self.wfile, compress)
-            event_stream.run(self.server, writer, held, given.get("ended", [None])[0])
+            event_stream.run(self.server, writer, held, given.get("ended", [None])[0], allowed)
         except OSError:
             pass  # The page is gone.
         finally:
@@ -2016,11 +2029,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(403, {"error": "Cross-site access is disabled"})
             return
         try:
-            if route.path in event_stream.INTERVALS:
+            if route.path in event_stream.POLLED:
+                headers = []
                 fresh = parse_qs(route.query).get("refresh") == ["1"]
-                if fresh and route.path == "/api/attention":
-                    self.send_json(200, self.server.attention.get(fresh=True))
-                    return
                 source = {
                     "/api/sentry": self.server.sentry,
                     "/api/workspace-overview": self.server.workspace_overview,
@@ -2028,10 +2039,14 @@ class Handler(BaseHTTPRequestHandler):
                 if fresh and source:
                     with contextlib.suppress(Exception):
                         source.request_refresh()
-                self.send_json(
-                    200,
-                    polled_answer(self.server, route.path, self.headers.get("X-Babysit-Ended")),
-                )
+                if fresh:
+                    # As after an action: streams compute it again, and the page waits.
+                    headers.append(("X-Babysit-Actions", str(self.server.actions.finished())))
+                ended = self.headers.get("X-Babysit-Ended")
+                started, actions = time.monotonic(), self.server.actions.count
+                text = json.dumps(polled_answer(self.server, route.path, ended, fresh))
+                self.server.feed.put(route.path, ended, started, actions, text)
+                self.send_text(200, text, headers)
             elif route.path == "/api/events":
                 self.events(route.query)
             elif route.path == "/api/session":
