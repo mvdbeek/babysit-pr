@@ -203,6 +203,9 @@ class Store:
         # Transcripts with entries to index, and the thread indexing them.
         self.waiting: dict[int, None] = {}
         self.wake = threading.Condition()
+        # Every file's saved details as (version, found), both JSON, once one is asked for.
+        self.saved: dict[str, tuple[str, str | None]] | None = None
+        self.loading = threading.Lock()
         self.indexer: threading.Thread | None = None
 
     @contextlib.contextmanager
@@ -697,21 +700,33 @@ class Store:
     # Session details -------------------------------------------------------------
 
     def details(self, file, version):
-        """The details saved for ``file`` at ``version`` as (found,), else None."""
-        with self.db() as db:
-            row = db.execute(
-                "SELECT version, found FROM details WHERE file=?", (str(file),)
-            ).fetchone()
+        """The details saved for ``file`` at ``version`` as (found,), else None.
+
+        All are read at once, as one row: a listing asks for those of a thousand files,
+        and after each database call it waits for the interpreter while a thread is busy.
+        """
+        with self.loading:
+            if self.saved is None:
+                with self.db() as db:
+                    found = db.execute(
+                        "SELECT json_group_array(json_array(file, version, found)) FROM details"
+                    ).fetchone()[0]
+                self.saved = {name: (at, value) for name, at, value in json.loads(found)}
+            row = self.saved.get(str(file))
         if row is None or row[0] != json.dumps(version):
             return None
         return (json.loads(row[1]) if row[1] is not None else None,)
 
     def put_details(self, file, version, found):
+        row = (json.dumps(version), None if found is None else json.dumps(found))
         with self.write() as db:
             db.execute(
                 "INSERT OR REPLACE INTO details (file, version, found) VALUES (?, ?, ?)",
-                (str(file), json.dumps(version), None if found is None else json.dumps(found)),
+                (str(file), *row),
             )
+        with self.loading:
+            if self.saved is not None:
+                self.saved[str(file)] = row
 
     # Pruning ---------------------------------------------------------------------
 
@@ -736,6 +751,8 @@ class Store:
                 " (SELECT rowid FROM details ORDER BY rowid DESC LIMIT -1 OFFSET ?)",
                 (MAX_DETAILS,),
             )
+        with self.loading:
+            self.saved = None
 
 
 def move_store(source, target):

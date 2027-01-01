@@ -656,6 +656,42 @@ def test_a_fork_that_worked_here_is_listed_and_read_though_its_session_is_elsewh
     assert "agent-b0" in {r["id"] for r in wv.forks(checkout)}
 
 
+def test_forks_are_listed_again_in_the_background_and_at_once_for_a_new_one(
+    stores, tmp_path, monkeypatch
+):
+    checkout, folder, _ = stores
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for name in ("_scanned", "_subagents", "_forks"):
+        monkeypatch.setattr(wv, name, {})
+    listings, list_now = [], wv.forks
+    monkeypatch.setattr(wv, "forks", lambda root: listings.append(root) or list_now(root))
+
+    def fork(name):
+        edit = side_call("/elsewhere", "Write", {"file_path": f"{checkout}/{name}.py"})
+        return subagent(folder.parent / "-elsewhere", PARENT, name, edit)
+
+    def ids():
+        return {row["id"] for row in wv.viewed(checkout)} - {SID, CODEX_SID}
+
+    first = fork("a0")
+    assert ids() == ids() == {"agent-a0"} and len(listings) == 1
+    # One asked for that is not among those kept is looked for.
+    fork("b0")
+    assert wv.transcript(checkout, "agent-b0")["session"]["id"] == "agent-b0"
+    assert ids() == {"agent-a0", "agent-b0"} and len(listings) == 2
+    # Kept for a while, they are shown as they were while they are listed again.
+    fork("c0")
+    key = ("", str(checkout.resolve()))
+    wv._forks[key] = (wv._forks[key][0] - wv.SESSION_TTL, wv._forks[key][1])
+    assert ids() == {"agent-a0", "agent-b0"}
+    deadline = time.monotonic() + 10
+    while len(wv._forks[key][1]) < 3 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert ids() == {"agent-a0", "agent-b0", "agent-c0"} and len(listings) == 3
+    first.unlink()
+    assert ids() == {"agent-b0", "agent-c0"}
+
+
 def test_a_running_agents_session_is_read_wherever_it_was_recorded(stores, tmp_path):
     """An agent started in a pane that had left the checkout records its session under
     that directory; the workspace it runs in shows it all the same."""

@@ -167,6 +167,7 @@ CHECKOUT_TTL = 30
 _sessions: dict[tuple[str, str], tuple[float, list[dict]]] = {}
 _forks: dict[tuple[str, str], tuple[float, list[dict]]] = {}
 SESSION_TTL = 30
+FORKS_KEPT = 600
 SESSION_LISTINGS = 50
 block_text = remote_probe.block_text
 claude_prompt = remote_probe.claude_prompt
@@ -957,19 +958,50 @@ def list_remote_forks(home, machine, path):
     ]
     for row in listed:
         row["title"] = remote_probe.display_text(row["title"])
+    keep_forks(key, listed)
+    return listed
+
+
+def recent_forks(root, session=None):
+    """``forks`` of the checkout ``root`` as last listed, FORKS_KEPT seconds at most.
+
+    Listing them looks at every subagent transcript of this machine. Older than
+    SESSION_TTL, they are listed again for the next request while this one goes on.
+    A ``session`` named like a fork that is not among them is looked for at once.
+    """
+    key = ("", str(root))
+    with _lock:
+        cached = _forks.get(key)
+    age = time.monotonic() - cached[0] if cached else FORKS_KEPT
+    unknown = session and remote_probe.SUBAGENT.fullmatch(session)
+    if cached and age < FORKS_KEPT:
+        if not unknown or any(row["id"] == session for row in cached[1]):
+            if age >= SESSION_TTL:
+                ahead(shared, ("forks", *key), lambda: list_forks(root))
+            return [row for row in cached[1] if row["_file"].exists()]
+    return shared(("forks", *key), lambda: list_forks(root))
+
+
+def list_forks(root):
+    """List ``forks`` of ``root`` now, and keep them for ``recent_forks``."""
+    listed = forks(root)
+    keep_forks(("", str(root)), listed)
+    return listed
+
+
+def keep_forks(key, listed):
     with _lock:
         _forks.pop(key, None)
         _forks[key] = (time.monotonic(), listed)
         while len(_forks) > SESSION_LISTINGS:
             _forks.pop(next(iter(_forks)), None)
-    return listed
 
 
-def viewed(path):
+def viewed(path, session=None):
     """What the transcript view lists for this machine's checkout: its sessions, the
     subagent transcripts that worked in it, and those the store kept for it."""
     root = Path(path).resolve()
-    return with_kept([*sessions(root), *forks(root)], "", root)
+    return with_kept([*sessions(root), *recent_forks(root, session)], "", root)
 
 
 def forget_remote_sessions(machine):
@@ -1712,7 +1744,7 @@ def transcript(
     wherever it was recorded: the agent runs here, whichever directory it started in.
     """
     return transcript_page(
-        viewed(path),
+        viewed(path, session),
         lambda file: ("", str(file)),
         local_read,
         session,
