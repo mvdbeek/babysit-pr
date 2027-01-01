@@ -753,6 +753,19 @@ def test_a_workers_kept_transcript_is_answered_without_asking_it(worker, dashboa
     assert status == 400 and "not recorded" in value["error"]
 
 
+def test_the_newest_page_can_be_asked_for_shorter(worker, dashboard_site):
+    port, remote = dashboard_site
+    url = f"/api/workspace-transcript?key={quote(remote['key'], safe='')}&session={CLAUDE_SID}"
+    for first in ("&newest=1", "&newest=1&kept=1"):
+        status, value = request(port, url + first)
+        assert status == 200 and entries(value) == ["Done"]
+        assert (value["start"], value["first"], value["total"]) == (1, 0, 2)
+    assert value["kept"]
+    assert entries(request(port, url + "&before=1")[1]) == ["Fix it"]
+    for wrong in ("&newest=0", "&newest=201", "&newest=x", "&newest=1&after=1"):
+        assert request(port, url + wrong)[0] == 400
+
+
 def test_the_archive_is_given_each_enabled_workers_worktree_rows(worker, monkeypatch):
     def listed(key, **fields):
         return {"key": key, "path": key.split(":", 2)[-1], "missing": False, **fields}
@@ -923,6 +936,45 @@ def test_a_kept_session_never_stands_in_for_a_newer_one(
 
 
 @pytest.mark.browser
+@pytest.mark.parametrize("where", ["here", "worker"])
+def test_the_newest_entries_show_before_the_rest_is_sent(
+    page, worker, dashboard_site, tmp_path, where
+):
+    port, _ = dashboard_site
+    name, checkout, file = "feature", worker.checkout, worker.claude
+    if where == "here":
+        name, checkout = "local-work", worker.local
+        file = claude_file(tmp_path, checkout, CLAUDE_SID)
+    file.write_text(jsonl(*(claude_turn("user", checkout, f"Message {n}.") for n in range(260))))
+    later = time.time() + 5
+    os.utime(file, (later, later))
+    held = []
+    # Nothing but the shortened page is answered yet.
+    page.route(
+        "**/api/workspace-transcript?*",
+        lambda route: route.continue_() if "newest=30" in route.request.url else held.append(route),
+    )
+    page.goto(f"http://127.0.0.1:{port}/#workspaces")
+    line = page.locator("#ws-list tr").filter(has=page.get_by_text(name, exact=True))
+    line.get_by_role("button", name="Transcript", exact=True).click()
+    content = page.locator("#ws-viewer-content")
+    newest = content.get_by_text("Message 259.", exact=True)
+    expect(newest).to_be_in_viewport()
+    expect(content.locator(".ws-msg")).to_have_count(30)
+    # The rest follows by itself, above what is being read.
+    deadline = time.monotonic() + 10
+    while not held and time.monotonic() < deadline:
+        page.wait_for_timeout(20)
+    assert len(held) == 1 and "before=230" in held[0].request.url
+    held[0].continue_()
+    expect(content.locator(".ws-msg")).to_have_count(230)
+    expect(newest).to_be_in_viewport()
+    expect(content.get_by_role("button", name="Show earlier entries (30)")).to_be_visible()
+    texts = content.locator(".ws-msg").all_inner_texts()
+    assert all(f"Message {30 + n}." in text for n, text in enumerate(texts))
+
+
+@pytest.mark.browser
 def test_what_changed_far_back_since_a_page_was_kept_is_shown(page, worker, dashboard_site):
     port, remote = dashboard_site
     key = quote(remote["key"], safe="")
@@ -957,7 +1009,8 @@ def test_what_changed_far_back_since_a_page_was_kept_is_shown(page, worker, dash
     text = content.evaluate("element => element.textContent")
     assert all(f"OUT{n}." in text for n in range(30))
     kept, whole = answers[:2]
-    assert kept.url.endswith("&kept=1") and whole.url == kept.url.removesuffix("&kept=1")
+    first = "&newest=30&kept=1"
+    assert kept.url.endswith(first) and whole.url == kept.url.removesuffix(first)
     # Only what changed was sent.
     assert whole.headers["x-babysit-delta"] == kept.headers["x-babysit-version"]
 
@@ -1025,7 +1078,7 @@ def test_what_the_reader_did_on_a_kept_page_stays(page, worker, dashboard_site, 
     answer.clear()
     page.locator("#ws-viewer-controls").get_by_role("button", name="Refresh").click()
     expect(meta).to_contain_text("checking")
-    target = content.get_by_text("Message 20.", exact=True)
+    target = content.get_by_text("Message 45.", exact=True)
     target.evaluate("element => element.scrollIntoView({block: 'center'})")
     page.get_by_role("button", name="Minimize workspace viewer").click()
     answer.set()

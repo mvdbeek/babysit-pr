@@ -842,11 +842,11 @@ class DashboardServer(ThreadingHTTPServer):
             path = self.workspaces.recorded_checkout(workspace_id, machine)
         return path
 
-    def kept_page(self, machine, workspace_id, path, session):
+    def kept_page(self, machine, workspace_id, path, session, newest=None):
         """``workspace_viewer.kept_page`` of a worker's workspace or checkout, or None."""
         if path is None and isinstance(workspace_id, str):
             path = self.likely_checkout(machine, workspace_id)
-        return workspace_viewer.kept_page(machine, path, session) if path else None
+        return workspace_viewer.kept_page(machine, path, session, newest) if path else None
 
     def server_close(self):
         super().server_close()
@@ -857,6 +857,10 @@ class DashboardServer(ThreadingHTTPServer):
         if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
             return
         super().handle_error(request, client_address)
+
+
+# What the address of a transcript's first, shorter or kept page adds to the whole one's.
+FIRST_PAGE = re.compile(r"(&newest=\d+)?(&kept=1)?$")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -983,8 +987,8 @@ class Handler(BaseHTTPRequestHandler):
         # Small ones are not worth it, but a stream follows only answers with a version.
         worth = len(text) >= poll_delta.MIN_SIZE or self.path in event_stream.POLLED
         if base and code == 200 and self.command == "GET" and worth:
-            # A transcript's kept page and the whole one after it are versions of one answer.
-            path = self.path.removesuffix("&kept=1")
+            # A transcript's first pages and the whole one after are versions of one answer.
+            path = FIRST_PAGE.sub("", self.path)
             name, held = poll_delta.version(text), self.server.answers.get(path, base)
             self.server.answers.keep(path, name, text)
             headers += [("X-Babysit-Version", name), ("X-Babysit-Length", str(len(text)))]
@@ -2311,13 +2315,21 @@ class Handler(BaseHTTPRequestHandler):
                     )
                 # Read-only views own their failure boundary, like the inventory.
                 try:
+                    newest = None
+                    if route.path == "/api/workspace-transcript" and "newest" in single:
+                        count = single.pop("newest")
+                        if not count.isdigit() or not 0 < int(count) <= workspace_viewer.PAGE:
+                            raise ValueError("Expected a number of entries a page can hold")
+                        if set(single) - {"session", "kept"}:
+                            raise ValueError("Only the newest page can be shortened")
+                        newest = int(count)
                     # The viewer's first look at a worker's transcript: what is kept here,
                     # at once. It then asks for what is newer.
                     if route.path == "/api/workspace-transcript" and single.pop("kept", ""):
                         if set(single) - {"session"}:
                             raise ValueError("Only the newest page is answered as kept")
                         page = machine and self.server.kept_page(
-                            machine, workspace_id, path, single.get("session")
+                            machine, workspace_id, path, single.get("session"), newest
                         )
                         if page:
                             self.server.apps.offer(page)
@@ -2375,7 +2387,7 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         if set(single) - {"session", "before", "after", "around", "later"}:
                             raise ValueError("Unknown transcript parameter")
-                        positions = {}
+                        positions = {"newest": newest}
                         for name in ("before", "after", "around", "later"):
                             if name in single:
                                 if not single[name].isdigit():

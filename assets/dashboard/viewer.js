@@ -313,6 +313,8 @@
   function onWorker(entry) {
     return Boolean(entry.workspace?.includes("/") || entry.key?.startsWith("m:"));
   }
+  // What a transcript opens with: a screen or two, so that it shows soon on a slow network.
+  const FIRST_ENTRIES = 30;
   async function loadViewer(options = {}) {
     const current = viewer;
     if (!current) return;
@@ -389,6 +391,7 @@
                 after: options.after,
                 later: options.later,
                 around: jump ?? undefined,
+                newest: first ? FIRST_ENTRIES : undefined,
                 kept: first && onWorker(current.entry) ? 1 : undefined,
               }),
           artefacts.offer(),
@@ -419,6 +422,9 @@
           current.data = data;
           renderTranscript(data, jump === null || jump === undefined);
           if (jump !== null && jump !== undefined) showFound(jump);
+          // The rest of the page, now that its end can be read.
+          if (first && data.entries.length === FIRST_ENTRIES && data.start > (data.first || 0))
+            void loadViewer({ before: data.start });
         }
       }
       byId("ws-viewer-error").textContent = "";
