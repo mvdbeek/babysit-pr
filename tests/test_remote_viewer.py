@@ -753,6 +753,19 @@ def test_a_workers_kept_transcript_is_answered_without_asking_it(worker, dashboa
     assert status == 400 and "not recorded" in value["error"]
 
 
+def test_the_newest_page_can_be_asked_for_shorter(worker, dashboard_site):
+    port, remote = dashboard_site
+    url = f"/api/workspace-transcript?key={quote(remote['key'], safe='')}&session={CLAUDE_SID}"
+    for first in ("&newest=1", "&newest=1&kept=1"):
+        status, value = request(port, url + first)
+        assert status == 200 and entries(value) == ["Done"]
+        assert (value["start"], value["first"], value["total"]) == (1, 0, 2)
+    assert value["kept"]
+    assert entries(request(port, url + "&before=1")[1]) == ["Fix it"]
+    for wrong in ("&newest=0", "&newest=201", "&newest=x", "&newest=1&after=1"):
+        assert request(port, url + wrong)[0] == 400
+
+
 def test_the_archive_is_given_each_enabled_workers_worktree_rows(worker, monkeypatch):
     def listed(key, **fields):
         return {"key": key, "path": key.split(":", 2)[-1], "missing": False, **fields}
@@ -923,6 +936,80 @@ def test_a_kept_session_never_stands_in_for_a_newer_one(
 
 
 @pytest.mark.browser
+@pytest.mark.parametrize("where", ["here", "worker"])
+def test_the_newest_entries_show_before_the_rest_is_sent(
+    page, worker, dashboard_site, tmp_path, where
+):
+    port, _ = dashboard_site
+    name, checkout, file = "feature", worker.checkout, worker.claude
+    if where == "here":
+        name, checkout = "local-work", worker.local
+        file = claude_file(tmp_path, checkout, CLAUDE_SID)
+    file.write_text(jsonl(*(claude_turn("user", checkout, f"Message {n}.") for n in range(260))))
+    later = time.time() + 5
+    os.utime(file, (later, later))
+    hold, held, sizes = [True], [], []
+
+    def answer(route):
+        # Nothing but the shortened page is answered yet.
+        if hold[0] and "newest=30" not in route.request.url:
+            held.append(route)
+        else:
+            route.continue_()
+
+    page.route("**/api/workspace-transcript?*", answer)
+    page.on(
+        "response",
+        lambda r: (
+            "workspace-transcript" in r.url
+            and sizes.append((r.headers.get("x-babysit-delta"), len(r.body())))
+        ),
+    )
+    page.goto(f"http://127.0.0.1:{port}/#workspaces")
+    line = page.locator("#ws-list tr").filter(has=page.get_by_text(name, exact=True))
+    open_it = line.get_by_role("button", name="Transcript", exact=True)
+    open_it.click()
+    content, meta = page.locator("#ws-viewer-content"), page.locator("#ws-viewer-meta")
+    newest = content.get_by_text("Message 259.", exact=True)
+    expect(newest).to_be_in_viewport()
+    expect(content.locator(".ws-msg")).to_have_count(30)
+    expect(meta).to_contain_text("loading earlier entries")
+    # The rest follows by itself, above what is being read.
+    deadline = time.monotonic() + 10
+    while not held and time.monotonic() < deadline:
+        page.wait_for_timeout(20)
+    reading = content.get_by_text("Message 240.", exact=True)
+    reading.evaluate("element => element.scrollIntoView({block: 'center'})")
+    hold[0] = False
+    [rest] = held
+    rest.continue_()
+    expect(content.locator(".ws-msg")).to_have_count(200)
+    expect(meta).not_to_contain_text("loading")
+    expect(reading).to_be_in_viewport()
+    expect(content.get_by_role("button", name="Show earlier entries (60)")).to_be_visible()
+    texts = content.locator(".ws-msg").all_inner_texts()
+    assert all(f"Message {60 + n}." in text for n, text in enumerate(texts))
+    # Minimized further back than the first entries, it is restored to the same place.
+    reading = content.get_by_text("Message 100.", exact=True)
+    reading.evaluate("element => element.scrollIntoView({block: 'center'})")
+    page.get_by_role("button", name="Minimize workspace viewer").click()
+    page.locator(".ws-tray-restore").click()
+    expect(content.locator(".ws-msg")).to_have_count(200)
+    expect(reading).to_be_in_viewport()
+    # Opened again, only what is new is sent, in one answer.
+    page.get_by_role("button", name="Close workspace viewer").click()
+    with file.open("a") as stream:
+        stream.write(jsonl(claude_turn("user", checkout, "One more.")))
+    os.utime(file, (later, later))
+    page.wait_for_timeout(100)
+    sizes.clear()
+    open_it.click()
+    expect(content.get_by_text("One more.", exact=True)).to_be_in_viewport()
+    expect(content.locator(".ws-msg")).to_have_count(200)
+    assert sizes and all(base and size < 2000 for base, size in sizes)
+
+
+@pytest.mark.browser
 def test_what_changed_far_back_since_a_page_was_kept_is_shown(page, worker, dashboard_site):
     port, remote = dashboard_site
     key = quote(remote["key"], safe="")
@@ -957,7 +1044,8 @@ def test_what_changed_far_back_since_a_page_was_kept_is_shown(page, worker, dash
     text = content.evaluate("element => element.textContent")
     assert all(f"OUT{n}." in text for n in range(30))
     kept, whole = answers[:2]
-    assert kept.url.endswith("&kept=1") and whole.url == kept.url.removesuffix("&kept=1")
+    first = "&newest=30&kept=1"
+    assert kept.url.endswith(first) and whole.url == kept.url.removesuffix(first)
     # Only what changed was sent.
     assert whole.headers["x-babysit-delta"] == kept.headers["x-babysit-version"]
 
@@ -1025,7 +1113,7 @@ def test_what_the_reader_did_on_a_kept_page_stays(page, worker, dashboard_site, 
     answer.clear()
     page.locator("#ws-viewer-controls").get_by_role("button", name="Refresh").click()
     expect(meta).to_contain_text("checking")
-    target = content.get_by_text("Message 20.", exact=True)
+    target = content.get_by_text("Message 45.", exact=True)
     target.evaluate("element => element.scrollIntoView({block: 'center'})")
     page.get_by_role("button", name="Minimize workspace viewer").click()
     answer.set()

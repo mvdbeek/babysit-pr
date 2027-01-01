@@ -1697,13 +1697,14 @@ def transcript(
     around=None,
     later=None,
     running=None,
+    newest=None,
 ):
     """One page of a session's conversation.
 
     The newest page by default; ``before`` pages back from an index, and ``after``
     returns what follows an index, so an open viewer fetches only what is new.
     ``around`` centres a page on an index (a search hit) and ``later`` pages on from
-    one. Without a ``session``, ``prefer`` is chosen when it is recorded here, else the
+    one. ``newest`` is how many entries the newest page holds, when fewer will do. Without a ``session``, ``prefer`` is chosen when it is recorded here, else the
     newest.
 
     ``running`` answers the sessions of the agents in the checkout's workspace. It is
@@ -1723,6 +1724,7 @@ def transcript(
         unlisted_session(
             kept_beyond("", Path(path).resolve()), elsewhere(running, session_anywhere)
         ),
+        newest,
     )
 
 
@@ -1782,6 +1784,7 @@ def remote_transcript(
     around=None,
     later=None,
     running=None,
+    newest=None,
     early=None,
 ):
     """``transcript`` of a worker's checkout: its listing and new bytes, parsed here.
@@ -1808,6 +1811,7 @@ def remote_transcript(
             kept_beyond(machine.id, path),
             elsewhere(running, lambda session: remote_session_anywhere(home, machine, session)),
         ),
+        newest,
     )
 
 
@@ -1818,7 +1822,7 @@ def last_checkout(machine, workspace_id):
     return cached[1] if cached else None
 
 
-def kept_page(machine, path, session=None):
+def kept_page(machine, path, session=None, newest=None):
     """The newest page of a worker's transcript as it was last read, without asking the
     worker: shown while ``remote_transcript``, which takes several round trips, reads on.
 
@@ -1838,7 +1842,14 @@ def kept_page(machine, path, session=None):
         return None
     try:
         page = transcript_page(
-            listed, lambda file: (machine.id, file), None, chosen["id"], None, None, None
+            listed,
+            lambda file: (machine.id, file),
+            None,
+            chosen["id"],
+            None,
+            None,
+            None,
+            newest=newest,
         )
     except ValueError:
         return None  # Pruned meanwhile.
@@ -1857,7 +1868,17 @@ def elsewhere(running, find):
 
 
 def transcript_page(
-    listed, key_of, read, session, before, after, prefer, around=None, later=None, unlisted=None
+    listed,
+    key_of,
+    read,
+    session,
+    before,
+    after,
+    prefer,
+    around=None,
+    later=None,
+    unlisted=None,
+    newest=None,
 ):
     """A page of one ``listed`` session, kept in the store under ``key_of(file)`` and
     brought up to date by ``read(parser, file, save)``. ``unlisted(session)`` is the row
@@ -1911,7 +1932,7 @@ def transcript_page(
         end = min(total, start + PAGE)
     else:
         end = total if before is None else max(first, min(before, total))
-        start = max(first, end - PAGE)
+        start = max(first, end - (newest or PAGE))
     entries = store().page(kept, start, end)
     for index, entry in enumerate(entries, start):
         # What an MCP tool's app needs is read when it is opened: here, where it is kept.
@@ -2111,7 +2132,9 @@ def transcript_context(transcript_id):
     }
 
 
-def kept_transcript(transcript_id, session=None, before=None, after=None, around=None, later=None):
+def kept_transcript(
+    transcript_id, session=None, before=None, after=None, around=None, later=None, newest=None
+):
     """``transcript`` of the one session a search of every transcript found, by its ID
     in the store, without the checkout it was recorded in."""
     machine, found = kept_session(transcript_id)
@@ -2125,6 +2148,7 @@ def kept_transcript(transcript_id, session=None, before=None, after=None, around
         None,
         around,
         later,
+        newest=newest,
     )
     page["cwd"] = found["_cwd"]
     return page

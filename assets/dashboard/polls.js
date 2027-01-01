@@ -170,9 +170,12 @@
     const known = fast ? null : followed(input, headers);
     if (known !== null)
       return new Response(known, { headers: { "Content-Type": "application/json" } });
-    // A transcript's kept page and the whole one after it are versions of one answer.
-    const name = input.replace(/&kept=1$/, "");
+    // A transcript's first pages and the whole one after are versions of one answer.
+    const name = input.replace(/(&newest=\d+)?(&kept=1)?$/, "");
     const held = answers.get(name);
+    // Of a whole page held, only what changed is sent: nothing is gained by a shorter one.
+    const short = /&newest=\d+/.test(input) && !(held && !held.short);
+    if (!short) input = input.replace(/&newest=\d+/, "");
     headers.set("X-Babysit-Base", held?.version ?? "none");
     const response = await original(input, { ...init, headers });
     // An address asked to refresh counts as an action.
@@ -188,7 +191,7 @@
         return original(input, init); // Never shown half rebuilt: asked for whole.
       }
     }
-    keep(name, { version, text });
+    keep(name, { version, text, short });
     follow();
     return new Response(text, { status: response.status, headers: response.headers });
   };

@@ -300,6 +300,8 @@
     viewer.data = null;
     viewer.nodes = [];
     resetViewer("Loading…");
+    // The transcript a question waited for is no longer on its way.
+    if (byId("ws-agent-interaction").dataset.state === "loading") syncInteraction();
     void loadViewer();
   }
   function setMode(mode) {
@@ -313,6 +315,8 @@
   function onWorker(entry) {
     return Boolean(entry.workspace?.includes("/") || entry.key?.startsWith("m:"));
   }
+  // What a transcript opens with: a screen or two, so that it shows soon on a slow network.
+  const FIRST_ENTRIES = 30;
   async function loadViewer(options = {}) {
     const current = viewer;
     if (!current) return;
@@ -389,16 +393,21 @@
                 after: options.after,
                 later: options.later,
                 around: jump ?? undefined,
+                newest: first ? FIRST_ENTRIES : undefined,
                 kept: first && onWorker(current.entry) ? 1 : undefined,
               }),
           artefacts.offer(),
         ]);
         if (token !== viewerRequest || viewer !== current) return;
-        if (data.kept) {
+        const short =
+          first && data.entries.length === FIRST_ENTRIES && data.start > (data.first || 0);
+        if (data.kept || short) {
           // `current.session` stays as it was chosen: a newer one may have started.
-          current.data = data;
-          renderTranscript(data, true);
-          byId("ws-viewer-meta").textContent += " · checking for newer messages…";
+          current.data = { ...data, short, kept: true };
+          renderTranscript(current.data, true);
+          byId("ws-viewer-meta").textContent += data.kept
+            ? " · checking for newer messages…"
+            : " · loading earlier entries…";
           // Whole, but sent as what changed since the kept page (polls.js).
           data = await read({});
           if (token !== viewerRequest || viewer !== current) return;
@@ -426,6 +435,11 @@
       if (token === viewerRequest && viewer === current) {
         if (!options.after) byId("ws-viewer-meta").textContent = "";
         byId("ws-viewer-error").textContent = error.message;
+        if (current.data?.short) {
+          // A question waiting for the whole page can be answered without it.
+          current.data.short = false;
+          syncInteraction();
+        }
         // A failed diff still offers its other choices, such as uncommitted changes only.
         if (current.mode === "diff") diffControls(null);
         // A share that could not be read can be asked again.
@@ -1351,18 +1365,20 @@
       return { error: "The connection dropped; check the question in Collie." };
     }
   }
+  // Whether a form in `element` is being filled in: it is then left alone.
+  function filling(element) {
+    return (
+      element.contains(document.activeElement) ||
+      Boolean(element.querySelector("form :checked, form input[type=text]:not(:placeholder-shown)"))
+    );
+  }
   // Agents arrive after the transcript: open questions are drawn again with them.
   function refreshQuestions() {
     if (viewer?.mode !== "transcript" || !viewer.data?.entries) return;
     viewer.data.entries.forEach((entry, index) => {
       const shown = viewer.nodes[index];
       if (!answerable(entry) || !shown || shown.dataset.state === answerState(entry)) return;
-      // A form being filled in is left alone.
-      if (
-        shown.contains(document.activeElement) ||
-        shown.querySelector("form :checked, form input[type=text]:not(:placeholder-shown)")
-      )
-        return;
+      if (filling(shown)) return;
       const card = questionCard(entry);
       shown.replaceWith(card);
       viewer.nodes[index] = card;
@@ -1906,7 +1922,22 @@
     const holder = byId("ws-agent-interaction");
     const above = blocked && questionInTranscript(agent);
     const state = JSON.stringify([agent?.pane, agent?.session, blocked, above, agent?.interaction]);
-    if (holder.dataset.state === state) return;
+    // It may be further up in a transcript that is still loading: a form drawn here
+    // meanwhile would go, with what was typed in it, once it is found there.
+    const loading =
+      blocked &&
+      !above &&
+      viewer?.mode === "transcript" &&
+      Boolean(viewer.data?.short) &&
+      viewer.data.session?.id === agent.session &&
+      Boolean(agent.interaction?.question);
+    if (holder.dataset.state === state && (!loading || filling(holder))) return;
+    if (loading) {
+      if (holder.dataset.state === "loading") return;
+      holder.dataset.state = "loading";
+      holder.replaceChildren(node("p", "Loading the question…", "pr-meta"));
+      return;
+    }
     holder.dataset.state = state;
     holder.replaceChildren();
     if (!blocked) return;
