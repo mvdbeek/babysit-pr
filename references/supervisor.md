@@ -831,6 +831,9 @@ skip `FETCH_HEAD`, which Git would otherwise write through a planted symbolic li
   state. These may contain private content and are created with private modes.
 - The dashboard notes each request slower than a second on its standard error, with the
   time it took and the CPU time of its own; little CPU means that it waited.
+- Pages ask for polled answers as what changed since the one they hold (`X-Babysit-Base`),
+  and follow them over one event stream, `GET /api/events`, instead of asking again. Both
+  are optional: a request without the header is answered whole.
 - No desktop/chat notifications or automatic log pruning are configured.
 
 ## Upstream provenance

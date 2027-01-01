@@ -3,8 +3,9 @@
    viewer on it: docked beside the list on a wide screen, as a dialog on a narrow one. */
 (() => {
   const byId = (id) => document.getElementById(id);
-  // Polled while the tab shows; otherwise only for the badge, much less often.
-  const VISIBLE_POLL = 3000;
+  // Polled while the tab shows; otherwise only for the badge, much less often. Any faster,
+  // and the event stream would not answer it (FAST in polls.js).
+  const VISIBLE_POLL = 5000;
   const HIDDEN_POLL = 30000;
   const STATES = {
     blocked: ["Waiting for you", "red"],

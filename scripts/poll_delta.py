@@ -4,7 +4,7 @@ Most polls repeat a large answer in which a timestamp or a few fields moved. The
 the version it has (``X-Babysit-Base``), and the answer is then a list of operations that
 rebuild the new text from the old one: ``[start, count]`` copies that many pieces, a string
 is a new piece. Pieces are the JSON text split at ``SEPARATOR``, which both sides do alike;
-``rebuild`` in assets/dashboard/auth.js is the other half.
+``rebuild`` in assets/dashboard/polls.js is the other half.
 """
 
 import hashlib

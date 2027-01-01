@@ -35,6 +35,7 @@ import build_dashboard
 import credential_profiles
 import dashboard_auth
 import dashboard_settings
+import event_stream
 import host_credentials
 import llm_usage
 import machines
@@ -196,6 +197,9 @@ ACTIONS = frozenset(
         "mcp-app",
     }
 )
+# Actions after which a page need not wait for newer polled answers: frequent, and they
+# change none. Other machines and the extension (no header) are not waited for either.
+UNCOUNTED = frozenset({None, "workspace-keys", "voice-log"})
 # Every API route this dashboard answers: the report names only these, so anonymous
 # requests cannot grow it.
 API_ROUTES = frozenset(
@@ -207,6 +211,7 @@ API_ROUTES = frozenset(
         "/api/credential-profiles",
         "/api/cron",
         "/api/cron-log",
+        "/api/events",
         "/api/issues",
         "/api/llm-usage",
         "/api/log",
@@ -531,6 +536,66 @@ def without_known_ended(value, known):
     return value
 
 
+def polled_answer(server, path, ended=None, fresh=False):
+    """What a page polls at ``path`` (event_stream.POLLED), by request or by stream.
+
+    ``ended`` is the token of the ended watches the page holds (``without_known_ended``).
+    ``fresh`` computes the attention feed again instead of sharing it for seconds.
+    """
+    if path == "/api/status":
+        value = without_known_ended(status(server.home), ended)
+        if server.auth:
+            value["auth"] = server.auth.summary()
+        return value
+    if path == "/api/attention":
+        return server.attention.get(fresh=fresh)
+    if path == "/api/tags":
+        return server.tag_snapshot()
+    if path == "/api/agents":
+        return server.roster.snapshot()
+    if path == "/api/cron":
+        return server.cron.snapshot() if server.cron else {"enabled": False}
+    if path == "/api/prs":
+        if server.overview:
+            return server.overview.snapshot()
+        return {"prs": [], "synced_at": None, "error": "PR overview is not enabled"}
+    if path == "/api/issues":
+        if server.issues:
+            return server.issues.snapshot()
+        return {"issues": [], "synced_at": None, "error": "Issue overview is not enabled"}
+    if path == "/api/workspaces":
+        if server.workspaces:
+            return server.workspaces.snapshot()
+        return {"prs": {}, "issues": {}, "error": "Workspace actions are not enabled"}
+    if path == "/api/scheduled-tasks":
+        # Cheap: reads only the workspace database, so any tab may poll it.
+        if server.workspaces:
+            return server.workspaces.scheduled_tasks()
+        return {"enabled": False, "tasks": []}
+    if path == "/api/machines":
+        if not server.workspaces:
+            raise ValueError("Workspace actions are not enabled")
+        return {"machines": server.workspaces.machine_list()}
+    # Experiments: their failures must stay outside the main dashboard boundary.
+    if path == "/api/workspace-overview":
+        try:
+            if not server.workspace_overview:
+                return {"enabled": False}
+            return server.workspace_overview.snapshot()
+        except Exception:
+            return {"enabled": True, "error": "Workspace experiment unavailable"}
+    if path == "/api/sentry":
+        try:
+            if not server.sentry:
+                return {"enabled": False}
+            value = server.sentry.snapshot()
+            attach_handling(value, server.workspaces)
+            return value
+        except Exception:
+            return {"enabled": True, "error": "Sentry experiment unavailable"}
+    raise ValueError("Not a polled address")
+
+
 def cancel_watch(home, job_id):
     from pr_supervisor import stop_watch
 
@@ -644,6 +709,7 @@ class DashboardServer(ThreadingHTTPServer):
         codex_updates=None,
         require_tailscale_user=False,
         auth: dashboard_auth.Auth | None = None,
+        streams=False,
     ) -> None:
         self.home = home
         self.tags = work_tags.Tags(home)
@@ -667,6 +733,10 @@ class DashboardServer(ThreadingHTTPServer):
         self.restart = False
         self.attachments = attachments or home / "attachments"
         self.answers = poll_delta.Answers()
+        # Whether pages are offered the event stream instead of polling (serve() does).
+        self.streams = streams
+        self.actions = event_stream.Actions()
+        self.feed = event_stream.Feed(functools.partial(polled_answer, self, fresh=True))
         self.triage = attention.Triage(home)
         self.attention = attention.Cached(self.attention_feed)
         self.overview = overview
@@ -866,6 +936,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Access-Control-Expose-Headers", "X-Babysit-Extension-Version")
             if vary:
                 self.send_header("Vary", ", ".join(vary))
+            if self.command == "POST" and self.headers.get("X-Babysit-Action") not in UNCOUNTED:
+                # Answers computed from here on include what this action did.
+                self.send_header("X-Babysit-Actions", str(self.server.actions.finished()))
             for name, value in headers:
                 self.send_header(name, value)
             # Thumbnails in the Artefacts tab load from the configured share, and only images.
@@ -886,13 +959,19 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
 
     def send_json(self, code, value):
-        text, headers = json.dumps(value), []
+        self.send_text(code, json.dumps(value))
+
+    def send_text(self, code, text, headers=()):
+        """Send JSON ``text``, or how it differs from what the page holds."""
+        headers = list(headers)
         # A page that can rebuild an answer is sent what changed since the one it holds.
         base = self.headers.get("X-Babysit-Base")
-        if base and code == 200 and self.command == "GET" and len(text) >= poll_delta.MIN_SIZE:
+        # Small ones are not worth it, but a stream follows only answers with a version.
+        worth = len(text) >= poll_delta.MIN_SIZE or self.path in event_stream.POLLED
+        if base and code == 200 and self.command == "GET" and worth:
             name, held = poll_delta.version(text), self.server.answers.get(self.path, base)
             self.server.answers.keep(self.path, name, text)
-            headers = [("X-Babysit-Version", name), ("X-Babysit-Length", str(len(text)))]
+            headers += [("X-Babysit-Version", name), ("X-Babysit-Length", str(len(text)))]
             if held is not None:
                 changes = json.dumps(poll_delta.delta(held, text))
                 if len(changes) < len(text):
@@ -931,7 +1010,8 @@ class Handler(BaseHTTPRequestHandler):
             self.answer(handler)
         finally:
             elapsed = time.monotonic() - started
-            if elapsed >= SLOW_REQUEST:
+            # A stream lasts minutes by design.
+            if elapsed >= SLOW_REQUEST and not self.path.startswith("/api/events"):
                 # Little CPU time of its own means it waited: for the interpreter lock, a
                 # process, or the client. The query may hold what someone typed: left out.
                 print(
@@ -1890,6 +1970,50 @@ class Handler(BaseHTTPRequestHandler):
             }
         }
 
+    def events(self, query):
+        """Stream the polled answers a page names (event_stream), for as long as it may."""
+        given = parse_qs(query)
+        if set(given) - {"held", "ended"} or len(given.get("held", ())) != 1:
+            raise ValueError("Supply the answers held, once")
+        held = dict(part.split("@", 1) for part in given["held"][0].split(",") if "@" in part)
+        auth = self.server.auth
+
+        def allowed(path):
+            """Asked again every round: a session ends, and a key may cover only some."""
+            return not self.fenced() and (
+                not auth
+                or not auth.enforce
+                or auth.decide("GET", path, self.headers, self.secure_host()).allowed
+            )
+
+        held = {path: version for path, version in held.items() if path in event_stream.POLLED}
+        if not held or not self.server.streams:
+            self.send_body(204, b"", "text/event-stream")
+            return
+        if not all(map(allowed, held)):
+            self.send_json(403, {"error": "These addresses may not be followed"})
+            return
+        if not self.server.feed.slots.acquire(False):
+            self.send_json(503, {"error": "Too many pages follow the dashboard"})
+            return
+        try:
+            self.started = self.close_connection = True
+            compress = accepts_gzip(self.headers.get("Accept-Encoding"))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if compress:
+                self.send_header("Content-Encoding", "gzip")
+            self.end_headers()
+            writer = event_stream.Writer(self.wfile, compress)
+            event_stream.run(self.server, writer, held, given.get("ended", [None])[0], allowed)
+        except OSError:
+            pass  # The page is gone.
+        finally:
+            self.server.feed.slots.release()
+
     def get(self):
         port = self.server.server_port
         if (
@@ -1907,13 +2031,28 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(403, {"error": "Cross-site access is disabled"})
             return
         try:
-            if route.path == "/api/status":
-                value = without_known_ended(
-                    status(self.server.home), self.headers.get("X-Babysit-Ended")
-                )
-                if self.server.auth:
-                    value["auth"] = self.server.auth.summary()
-                self.send_json(200, value)
+            if route.path in event_stream.POLLED:
+                headers = []
+                fresh = parse_qs(route.query).get("refresh") == ["1"]
+                source = {
+                    "/api/sentry": self.server.sentry,
+                    "/api/workspace-overview": self.server.workspace_overview,
+                }.get(route.path)
+                if fresh and source:
+                    with contextlib.suppress(Exception):
+                        source.request_refresh()
+                if fresh:
+                    # As after an action: streams compute it again, and the page waits.
+                    headers.append(("X-Babysit-Actions", str(self.server.actions.finished())))
+                ended = self.headers.get("X-Babysit-Ended")
+                started, actions = time.monotonic(), self.server.actions.count
+                text = json.dumps(polled_answer(self.server, route.path, ended, fresh))
+                # Unless asked to refresh, the attention feed may be seconds old already.
+                if fresh or route.path != "/api/attention":
+                    self.server.feed.put(route.path, ended, started, actions, text)
+                self.send_text(200, text, headers)
+            elif route.path == "/api/events":
+                self.events(route.query)
             elif route.path == "/api/session":
                 # Reached only while auth is off; otherwise authorized() answers it.
                 self.send_json(200, {"enabled": False})
@@ -1982,23 +2121,6 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(
                         200, {"enabled": True, "error": "Upstream test experiment unavailable"}
                     )
-            elif route.path == "/api/sentry":
-                # Experimental failures must stay outside the main dashboard boundary.
-                try:
-                    if self.server.sentry:
-                        if parse_qs(route.query).get("refresh") == ["1"]:
-                            self.server.sentry.request_refresh()
-                        value = self.server.sentry.snapshot()
-                        attach_handling(value, self.server.workspaces)
-                    else:
-                        value = {"enabled": False}
-                    self.send_json(200, value)
-                except Exception:
-                    self.send_json(200, {"enabled": True, "error": "Sentry experiment unavailable"})
-            elif route.path == "/api/cron":
-                self.send_json(
-                    200, self.server.cron.snapshot() if self.server.cron else {"enabled": False}
-                )
             elif route.path == "/api/cron-log":
                 if not self.server.cron:
                     raise ValueError("Cron jobs are not enabled")
@@ -2006,20 +2128,6 @@ class Handler(BaseHTTPRequestHandler):
                 if set(query) != {"run"} or len(query["run"]) != 1:
                     raise ValueError("Supply a run")
                 self.send_json(200, self.server.cron.log(query["run"][0]))
-            elif route.path == "/api/workspace-overview":
-                # Experimental inventory must stay outside the main dashboard boundary.
-                try:
-                    if self.server.workspace_overview:
-                        if parse_qs(route.query).get("refresh") == ["1"]:
-                            self.server.workspace_overview.request_refresh()
-                        value = self.server.workspace_overview.snapshot()
-                    else:
-                        value = {"enabled": False}
-                    self.send_json(200, value)
-                except Exception:
-                    self.send_json(
-                        200, {"enabled": True, "error": "Workspace experiment unavailable"}
-                    )
             elif route.path == "/api/workspace-agents":
                 query = parse_qs(route.query)
                 if set(query) not in (
@@ -2237,39 +2345,12 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as exc:
                     value = {"error": f"Workspace view unavailable: {exc}"}
                 self.send_json(200, value)
-            elif route.path == "/api/attention":
-                fresh = parse_qs(route.query).get("refresh") == ["1"]
-                self.send_json(200, self.server.attention.get(fresh=fresh))
-            elif route.path == "/api/tags":
-                self.send_json(200, self.server.tag_snapshot())
             elif route.path == "/api/review-sweep":
                 self.send_json(200, sweep_settings.load(self.server.home))
             elif route.path == "/api/agent-reviews":
                 self.send_json(
                     200,
                     agent_reviews_answer(self.server.reviews, route.query, self.server.overview),
-                )
-            elif route.path == "/api/prs":
-                self.send_json(
-                    200,
-                    self.server.overview.snapshot()
-                    if self.server.overview
-                    else {
-                        "prs": [],
-                        "synced_at": None,
-                        "error": "PR overview is not enabled",
-                    },
-                )
-            elif route.path == "/api/issues":
-                self.send_json(
-                    200,
-                    self.server.issues.snapshot()
-                    if self.server.issues
-                    else {
-                        "issues": [],
-                        "synced_at": None,
-                        "error": "Issue overview is not enabled",
-                    },
                 )
             elif route.path == "/api/pr-ci-log":
                 if not self.server.ci_logs:
@@ -2306,15 +2387,6 @@ class Handler(BaseHTTPRequestHandler):
                         query.get("id", [""])[0], query.get("check", [None])[0]
                     ),
                 )
-            elif route.path == "/api/workspaces":
-                self.send_json(
-                    200,
-                    self.server.workspaces.snapshot()
-                    if self.server.workspaces
-                    else {"prs": {}, "issues": {}, "error": "Workspace actions are not enabled"},
-                )
-            elif route.path == "/api/agents":
-                self.send_json(200, self.server.roster.snapshot())
             elif route.path == "/api/workspace-terminal":
                 query = parse_qs(route.query)
                 if not {"workspace"} <= set(query) <= {"workspace", "pane"} or any(
@@ -2333,10 +2405,6 @@ class Handler(BaseHTTPRequestHandler):
                 except (OSError, subprocess.SubprocessError) as exc:
                     raise ValueError(f"The terminal could not be read: {exc}") from exc
                 self.send_json(200, value)
-            elif route.path == "/api/machines":
-                if not self.server.workspaces:
-                    raise ValueError("Workspace actions are not enabled")
-                self.send_json(200, {"machines": self.server.workspaces.machine_list()})
             elif route.path == "/api/placement":
                 if not self.server.workspaces:
                     raise ValueError("Workspace actions are not enabled")
@@ -2391,14 +2459,6 @@ class Handler(BaseHTTPRequestHandler):
                     200,
                     self.server.workspaces.prompts() if self.server.workspaces else {"prompts": []},
                 )
-            elif route.path == "/api/scheduled-tasks":
-                # Cheap: reads only the workspace database, so any tab may poll it.
-                self.send_json(
-                    200,
-                    self.server.workspaces.scheduled_tasks()
-                    if self.server.workspaces
-                    else {"enabled": False, "tasks": []},
-                )
             elif route.path == "/api/log":
                 query = parse_qs(route.query)
                 self.send_json(
@@ -2423,6 +2483,7 @@ class Handler(BaseHTTPRequestHandler):
                     "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png"),
                     "/app.js": ("app.js", "text/javascript"),
                     "/auth.js": ("auth.js", "text/javascript"),
+                    "/polls.js": ("polls.js", "text/javascript"),
                     "/extension.html": ("extension.html", "text/html"),
                     "/extension.js": ("extension.js", "text/javascript"),
                     "/collie.js": ("collie.js", "text/javascript"),
@@ -2566,6 +2627,7 @@ def serve(
         codex_updates=CodexUpdates(home),
         require_tailscale_user=require_tailscale_user,
         auth=auth,
+        streams=True,
     ) as server:
         # Pushes and the Home Screen badge can follow what needs the user.
         push.attention = server.attention.get
