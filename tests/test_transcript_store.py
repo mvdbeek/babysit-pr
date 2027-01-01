@@ -463,6 +463,22 @@ def test_sessions_are_recorded_for_their_checkout_and_what_is_below_it(tmp_path,
     store.describe(row, "one", "/wt/repo", "About one", 3.0, 10)
 
 
+def test_all_details_are_read_at_once(tmp_path, monkeypatch):
+    path = tmp_path / "store.sqlite"
+    for n in range(50):
+        ts.Store(path).put_details(f"/{n}.jsonl", (n, 1), {"id": str(n)})
+    store, opened = ts.Store(path), []
+    connect = store.db
+    monkeypatch.setattr(store, "db", lambda: opened.append(1) or connect())
+    assert all(
+        store.details(f"/{n}.jsonl", (n, 1)) == ({"id": str(n)},) and len(opened) == 1
+        for n in range(50)
+    )
+    assert store.details("/1.jsonl", (2, 1)) is None and store.details("/new.jsonl", (1,)) is None
+    store.put_details("/1.jsonl", (2, 1), None)
+    assert store.details("/1.jsonl", (2, 1)) == (None,)
+
+
 def test_pruning_keeps_transcripts_of_gone_files_and_drops_only_their_details(tmp_path):
     store = ts.Store(tmp_path / ts.FILE)
     kept = tmp_path / "kept.jsonl"

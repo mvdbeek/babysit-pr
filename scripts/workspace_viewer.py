@@ -19,6 +19,7 @@ the background, so one never opened here is kept as well.
 
 import atexit
 import concurrent.futures
+import contextlib
 import functools
 import json
 import lzma
@@ -167,6 +168,7 @@ CHECKOUT_TTL = 30
 _sessions: dict[tuple[str, str], tuple[float, list[dict]]] = {}
 _forks: dict[tuple[str, str], tuple[float, list[dict]]] = {}
 SESSION_TTL = 30
+FORKS_KEPT = 600
 SESSION_LISTINGS = 50
 block_text = remote_probe.block_text
 claude_prompt = remote_probe.claude_prompt
@@ -957,19 +959,62 @@ def list_remote_forks(home, machine, path):
     ]
     for row in listed:
         row["title"] = remote_probe.display_text(row["title"])
+    keep_forks(key, listed)
+    return listed
+
+
+def recent_forks(root, session=None):
+    """``forks`` of the checkout ``root`` as last listed, FORKS_KEPT seconds at most.
+
+    Listing them looks at every subagent transcript of this machine. Older than
+    SESSION_TTL, they are listed again for the next request while this one goes on.
+    A ``session`` named like a fork that neither they nor the store have is looked for
+    at once, not by a listing under way, which may have begun before it was there.
+    """
+    key = ("", str(root))
+    with _lock:
+        cached = _forks.get(key)
+        listing = ("forks", *key) in _flights
+    age = time.monotonic() - cached[0] if cached else FORKS_KEPT
+    if cached is None or age >= FORKS_KEPT:
+        return shared(("forks", *key), lambda: list_forks(root))
+    if (
+        session
+        and remote_probe.SUBAGENT.fullmatch(session)
+        and all(row["id"] != session for row in cached[1])
+        and not store().recorded("", str(root), 1, session=session)
+    ):
+        return list_forks(root)
+    if age >= SESSION_TTL and not listing:
+        ahead(shared, ("forks", *key), lambda: list_forks(root))
+    found = []
+    for row in cached[1]:
+        with contextlib.suppress(OSError):  # Gone since: the store has it.
+            info = row["_file"].stat()
+            found.append({**row, "updated": info.st_mtime, "size": info.st_size})
+    return found
+
+
+def list_forks(root):
+    """List ``forks`` of ``root`` now, and keep them for ``recent_forks``."""
+    listed = forks(root)
+    keep_forks(("", str(root)), listed)
+    return listed
+
+
+def keep_forks(key, listed):
     with _lock:
         _forks.pop(key, None)
         _forks[key] = (time.monotonic(), listed)
         while len(_forks) > SESSION_LISTINGS:
             _forks.pop(next(iter(_forks)), None)
-    return listed
 
 
-def viewed(path):
+def viewed(path, session=None):
     """What the transcript view lists for this machine's checkout: its sessions, the
     subagent transcripts that worked in it, and those the store kept for it."""
     root = Path(path).resolve()
-    return with_kept([*sessions(root), *forks(root)], "", root)
+    return with_kept([*sessions(root), *recent_forks(root, session)], "", root)
 
 
 def forget_remote_sessions(machine):
@@ -1712,7 +1757,7 @@ def transcript(
     wherever it was recorded: the agent runs here, whichever directory it started in.
     """
     return transcript_page(
-        viewed(path),
+        viewed(path, session),
         lambda file: ("", str(file)),
         local_read,
         session,

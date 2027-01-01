@@ -89,7 +89,7 @@ SLOW_REQUEST = 1.0
 # Seconds a busy thread keeps the interpreter lock while others wait (Python's default is
 # 0.005). A request waits this long after each of its file operations, so one that reads
 # hundreds of files beside a busy thread took many seconds.
-SWITCH_INTERVAL = 0.0005
+SWITCH_INTERVAL = 0.0001
 # A queue write within this long of a read may share its timestamp: never cached.
 RACY_NS = 1_000_000_000
 _jobs_lock = threading.Lock()
