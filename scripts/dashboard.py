@@ -822,14 +822,15 @@ class DashboardServer(ThreadingHTTPServer):
                 raise
             return path
 
-    def remote_checkout(self, machine, workspace_id):
+    def remote_checkout(self, machine, workspace_id, spaces=None):
         """``workspace_checkout`` for a worker's workspace, as that worker spells it."""
         if not self.workspaces:
-            return workspace_viewer.remote_checkout(machine, workspace_id)
+            return workspace_viewer.remote_checkout(machine, workspace_id, spaces=spaces)
         root = workspace_viewer.remote_checkout(
             machine,
             workspace_id,
             lambda wid: self.workspaces.recorded_checkout(wid, machine),
+            spaces,
         )
         self.workspaces.note_viewed(workspace_id, root, machine)
         return root
@@ -2150,6 +2151,19 @@ class Handler(BaseHTTPRequestHandler):
                 # A worker's row or workspace is read and messaged there; the machine
                 # comes from the inventory or the registry, never the client.
                 machine = None
+                spaces = listed = None
+
+                def ask_worker(path):
+                    """Ask the worker at once for all this answer needs."""
+                    if path:
+                        workspace_viewer.ahead(
+                            workspace_viewer.remote_sessions, self.server.home, machine, path
+                        )
+                    return (
+                        workspace_viewer.ahead(workspace_viewer.listed_spaces, machine),
+                        workspace_viewer.ahead(agent_messages.listed_agents, machine),
+                    )
+
                 if "key" in query or "watch" in query:
                     # A Workspaces-tab row listed while no herdr workspace was open, or a
                     # watch's checkout: the one open on it now, which the viewer then follows.
@@ -2159,9 +2173,10 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("The workspace experiment is disabled")
                     elif worker := self.server.workspace_overview.worker_checkout(query["key"][0]):
                         machine, path = worker
+                        spaces, listed = ask_worker(path)
                     else:
                         path = self.server.workspace_overview.checkout(query["key"][0])
-                    workspace_id = workspace_viewer.checkout_workspace(path, machine)
+                    workspace_id = workspace_viewer.checkout_workspace(path, machine, spaces)
                 else:
                     machine, workspace_id = viewed_workspace(
                         self.server.home, query["workspace"][0]
@@ -2169,7 +2184,12 @@ class Handler(BaseHTTPRequestHandler):
                     if machine is None:
                         self.server.workspace_checkout(workspace_id)
                     else:
-                        self.server.remote_checkout(machine, workspace_id)
+                        if "accounts" not in query:
+                            # Its checkout as last seen; if it is another by now, that one's
+                            # sessions are asked for once it is known.
+                            last = workspace_viewer.last_checkout(machine, workspace_id)
+                            spaces, listed = ask_worker(last)
+                        self.server.remote_checkout(machine, workspace_id, spaces)
                 if "accounts" in query:
                     # The Claude logins its agents can continue on, read on their machine.
                     self.send_json(
@@ -2190,8 +2210,8 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     # The workspace now open on this checkout: none once closed, another
                     # ID once reopened, which the viewer then follows.
-                    live = workspace_viewer.live_workspace(workspace_id, machine)
-                    running = agent_messages.docker_status(workspace_id, live, machine)
+                    live = workspace_viewer.live_workspace(workspace_id, machine, spaces)
+                    running = agent_messages.docker_status(workspace_id, live, machine, listed)
                     value = {
                         "agents": running,
                         # A subagent's session recorded elsewhere is offered only while
@@ -2290,6 +2310,12 @@ class Handler(BaseHTTPRequestHandler):
                     if kept is not None:
                         pass  # Read from the store alone.
                     elif machine is not None and path is None:
+                        last = workspace_viewer.last_checkout(machine, workspace_id)
+                        if last and route.path == "/api/workspace-transcript":
+                            # Its sessions, while its checkout is looked up again.
+                            workspace_viewer.ahead(
+                                workspace_viewer.remote_kept, self.server.home, machine, last
+                            )
                         path = self.server.remote_checkout(machine, workspace_id)
                     elif path is None and route.path == "/api/workspace-diff":
                         path = self.server.workspace_checkout(workspace_id)

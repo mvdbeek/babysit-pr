@@ -955,3 +955,17 @@ def test_an_item_opens_on_the_page_owning_its_most_pressing_reason():
     )
     item = by_key(feed)["https://github.com/base/repo/pull/1"]
     assert item["group"] == "answer" and item["page"] == "watcher"
+
+
+def test_a_workers_checkout_is_not_looked_for_here(monkeypatch):
+    """Its path is the worker's, and under /home macOS takes long to say it is not here."""
+    looked = []
+    monkeypatch.setattr(attention.os.path, "isdir", lambda path: looked.append(path) or True)
+    done = {"status": "closed", "cleanup_ready": True, "pr_outcome": "merged"}
+    jobs = [
+        watch(id="here", url="u/here", cwd="/src/here", **done),
+        watch(id="there", url="u/there", cwd="/home/me/there", machine="box", **done),
+    ]
+    feed = attention.collect(watcher={"jobs": jobs}, now=NOW)
+    assert looked == ["/src/here"]
+    assert [item["url"] for item in feed["items"]] == ["u/here"]

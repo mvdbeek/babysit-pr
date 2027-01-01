@@ -19,6 +19,7 @@ the background, so one never opened here is kept as well.
 
 import atexit
 import concurrent.futures
+import functools
 import json
 import lzma
 import os
@@ -142,6 +143,8 @@ SEARCH_RESULTS = 100
 # memory and in the store. One lock guards the in-memory caches, since requests arrive on
 # separate threads.
 _lock = threading.Lock()
+# Listings being read from a worker now, for the requests that want the same one.
+_flights: dict[tuple, concurrent.futures.Future] = {}
 _details: dict[str, tuple[tuple, dict | None]] = {}
 DETAIL_FILES = 20000
 # Subagent transcripts: how far each was searched for a checkout, by (file, checkout),
@@ -336,32 +339,68 @@ def resolve_workspace(workspace_id, spaces, known=None):
     return root
 
 
-def live_workspace(workspace_id, machine=None):
+def ahead(read, *args):
+    """Start ``read(*args)`` now, and return a function that waits for it and answers what
+    it did: a call to a worker takes up to a second, so what a request needs of one is
+    asked for at once."""
+    answer: concurrent.futures.Future = concurrent.futures.Future()
+
+    def run():
+        try:
+            answer.set_result(read(*args))
+        except BaseException as exc:  # Raised where the answer is read.
+            answer.set_exception(exc)
+
+    threading.Thread(target=run, name="worker-ahead", daemon=True).start()
+    return answer.result
+
+
+def shared(key, read):
+    """``read()``, or what the same read under way for another request answers."""
+    with _lock:
+        flight = _flights.get(key)
+        mine = flight is None
+        if flight is None:
+            flight = _flights[key] = concurrent.futures.Future()
+    if mine:
+        try:
+            flight.set_result(read())
+        except BaseException as exc:  # Every waiter sees the failure.
+            flight.set_exception(exc)
+        finally:
+            with _lock:
+                if _flights.get(key) is flight:
+                    del _flights[key]
+    return flight.result()
+
+
+def live_workspace(workspace_id, machine=None, spaces=None):
     """The open herdr workspace for the checkout this ID names, or None.
 
     That is the workspace itself while it is open. Once it is closed, it is the one
     workspace opened on the same checkout since (herdr gives a reopened workspace a new
     ID); with none, or several to choose from, there is none. A worker's comes from
-    its own herdr.
+    its own herdr, or from ``spaces()``, a listing this request already asked for.
     """
+    spaces = spaces or functools.partial(listed_spaces, machine)
     if machine is None:
         root = workspace_checkout(workspace_id)
     else:
-        root = remote_checkout(machine, workspace_id)
-    spaces = listed_spaces(machine)
-    own = next((w for w in spaces if w.get("workspace_id") == workspace_id), None)
+        root = remote_checkout(machine, workspace_id, spaces=spaces)
+    listed = spaces()
+    own = next((w for w in listed if w.get("workspace_id") == workspace_id), None)
     if own is not None:
         if checkout_of(own, machine) != root:
             # The ID now names another checkout: never act on the remembered one.
             raise ValueError("That herdr workspace now shows another checkout; refresh")
-        remember(workspace_id, root, spaces, machine=machine)
+        remember(workspace_id, root, listed, machine=machine)
         return workspace_id
     with _lock:
         key = (machine.id if machine else None, workspace_id)
         others = _checkouts.get(key, (0, None, frozenset()))[2]
     since = [
         w["workspace_id"]
-        for w in spaces
+        for w in listed
         if checkout_of(w, machine) == root and w.get("workspace_id") not in others
     ]
     return since[0] if len(since) == 1 else None
@@ -381,25 +420,26 @@ def listed_spaces(machine=None):
     ]
 
 
-def checkout_workspace(root, machine=None):
+def checkout_workspace(root, machine=None, spaces=None):
     """The herdr workspace open on a checkout now, or None.
 
     For a Workspaces-tab row listed while none was open: with several open, the first
-    is taken, as that row lists them.
+    is taken, as that row lists them. ``spaces`` is as for ``live_workspace``.
     """
-    spaces = listed_spaces(machine)
-    found = next((w["workspace_id"] for w in spaces if checkout_of(w, machine) == root), None)
+    listed = spaces() if spaces else listed_spaces(machine)
+    found = next((w["workspace_id"] for w in listed if checkout_of(w, machine) == root), None)
     if found:
-        remember(found, root, spaces, machine=machine)
+        remember(found, root, listed, machine=machine)
     return found
 
 
-def remote_checkout(machine, workspace_id, recorded_checkout=None):
+def remote_checkout(machine, workspace_id, recorded_checkout=None, spaces=None):
     """The checkout a worker's herdr workspace was opened on, as that worker spells it.
 
     Remembered like this machine's, so a closed workspace keeps its views, and recovered
     like it from ``recorded_checkout`` once forgotten. Nothing here looks at the path:
-    the worker's probe resolves it and checks it is a checkout's top.
+    the worker's probe resolves it and checks it is a checkout's top. ``spaces`` is as
+    for ``live_workspace``.
     """
     if not isinstance(workspace_id, str) or not WORKSPACE_ID.match(workspace_id):
         raise ValueError("Supply a herdr workspace")
@@ -408,10 +448,10 @@ def remote_checkout(machine, workspace_id, recorded_checkout=None):
     if cached and time.monotonic() - cached[0] < CHECKOUT_TTL:
         return cached[1]
     try:
-        spaces = listed_spaces(machine)
+        listed = spaces() if spaces else listed_spaces(machine)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         raise ValueError(f"{machine.label} did not list its workspaces: {exc}") from exc
-    space = next((w for w in spaces if w["workspace_id"] == workspace_id), None)
+    space = next((w for w in listed if w["workspace_id"] == workspace_id), None)
     recovered = False
     if space is not None:
         root = checkout_of(space, machine)
@@ -423,7 +463,7 @@ def remote_checkout(machine, workspace_id, recorded_checkout=None):
         recovered = True
     else:
         raise ValueError("That herdr workspace is not open; refresh")
-    remember(workspace_id, root, spaces, recovered=recovered, machine=machine)
+    remember(workspace_id, root, listed, recovered=recovered, machine=machine)
     return root
 
 
@@ -787,6 +827,12 @@ def remote_sessions(home, machine, path):
         cached = _sessions.get(key)
     if cached and time.monotonic() - cached[0] < SESSION_TTL:
         return cached[1]
+    return shared(("sessions", *key), lambda: list_remote_sessions(home, machine, path))
+
+
+def list_remote_sessions(home, machine, path):
+    """Ask the worker for ``remote_sessions`` and keep its answer."""
+    key = (machine.id, path)
     listed = [remote_row(found) for found in probe(home, machine, "sessions", root=path)]
     with _lock:
         _sessions.pop(key, None)
@@ -884,6 +930,12 @@ def remote_forks(home, machine, path):
         cached = _forks.get(key)
     if cached and time.monotonic() - cached[0] < SESSION_TTL:
         return cached[1]
+    return shared(("forks", *key), lambda: list_remote_forks(home, machine, path))
+
+
+def list_remote_forks(home, machine, path):
+    """Ask the worker for ``remote_forks`` and keep its answer."""
+    key = (machine.id, path)
     listed = [
         fork_row(
             found["id"],
@@ -951,15 +1003,7 @@ def remote_kept(home, machine, path):
     A worker that does not answer, or whose checkout is gone, still shows what was kept.
     Both listings are asked for at once: each is a round trip of a second or more.
     """
-    forked: concurrent.futures.Future = concurrent.futures.Future()
-
-    def list_forks():
-        try:
-            forked.set_result(remote_forks(home, machine, path))
-        except BaseException as exc:  # Raised where the result is read.
-            forked.set_exception(exc)
-
-    threading.Thread(target=list_forks, name="remote-forks", daemon=True).start()
+    forked = ahead(remote_forks, home, machine, path)
     try:
         listed = remote_sessions(home, machine, path)
     except (OSError, ValueError):
@@ -968,7 +1012,7 @@ def remote_kept(home, machine, path):
             raise
         return kept
     try:
-        listed = [*listed, *forked.result()]
+        listed = [*listed, *forked()]
     except (OSError, ValueError):
         pass  # Its sessions are listed all the same.
     return with_kept(listed, machine.id, path)

@@ -197,12 +197,13 @@ def listed_agents(machine=None):
     ]
 
 
-def agents(workspace_id, interactions=False, live=_UNSET, machine=None):
+def agents(workspace_id, interactions=False, live=_UNSET, machine=None, listed=None):
     """The agents running in a herdr workspace, for choosing whom to message.
 
     Only a workspace on a Git checkout qualifies, the same ones the viewer shows.
     ``live`` is the open workspace a caller already resolved for this ID: None when it
-    found none open, so it is not looked up again. A worker's come from its own herdr.
+    found none open, so it is not looked up again. A worker's come from its own herdr, or
+    from ``listed()``, a listing the caller already asked for.
     """
     # Follows the checkout: a closed workspace has none, a reopened one has a new ID.
     if live is _UNSET:
@@ -218,18 +219,23 @@ def agents(workspace_id, interactions=False, live=_UNSET, machine=None):
             # The session the pane runs, so its transcript's open question can be answered.
             "session": (agent.get("agent_session") or {}).get("value"),
         }
-        for agent in listed_agents(machine)
+        for agent in (listed() if listed else listed_agents(machine))
         if agent.get("workspace_id") == live and agent.get("pane_id")
     ]
     if interactions:
         for agent in found:
             if agent["status"] == "blocked":
-                try:
-                    agent["interaction"] = live_interaction(agent, machine)
-                # herdr_handoff reports a failed herdr call as a RuntimeError.
-                except (ValueError, RuntimeError, OSError, subprocess.SubprocessError):
-                    agent["interaction"] = None
+                agent["interaction"] = shown_interaction(agent, machine)
     return found
+
+
+def shown_interaction(agent, machine=None):
+    """``live_interaction`` of a blocked agent, or None when its pane cannot be read."""
+    try:
+        return live_interaction(agent, machine)
+    # herdr_handoff reports a failed herdr call as a RuntimeError.
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError):
+        return None
 
 
 def running_sessions(workspace_id, machine=None):
@@ -540,7 +546,7 @@ def watch_until_done(result, home, marker, message):
     return {**result, "exit_watch": watch["id"]}
 
 
-def docker_status(workspace_id, live=_UNSET, machine=None):
+def docker_status(workspace_id, live=_UNSET, machine=None, listed=None):
     """Report observed access; a failed probe must never look like disabled access.
 
     A worker's agents are not in Safehouse on this Mac: the composer's toggle does not
@@ -549,14 +555,27 @@ def docker_status(workspace_id, live=_UNSET, machine=None):
     Each agent's ``model`` and ``effort`` are reported too, "" where unknown, and a
     Claude agent's ``claude_account``, None where unknown.
     """
-    result = agents(workspace_id, interactions=True, live=live, machine=machine)
+    result = agents(
+        workspace_id, interactions=machine is None, live=live, machine=machine, listed=listed
+    )
     if machine is not None:
-        for target in result:
+        # Each is a call to the worker or more, so all of them are asked for at once.
+        ahead = workspace_viewer.ahead
+        settings = [ahead(worker_settings, dict(target), machine) for target in result]
+        shown = [
+            ahead(shown_interaction, dict(target), machine)
+            if target["status"] == "blocked"
+            else None
+            for target in result
+        ]
+        for target, observed, interaction in zip(result, settings, shown, strict=True):
+            if interaction:
+                target["interaction"] = interaction()
             target.update(
                 docker_supported=False,
                 docker_error="Docker access can only be inspected for agents on this Mac",
                 credential_grant=machine.os == "linux",
-                **worker_settings(target, machine),
+                **observed(),
             )
             target["docker_grant"] = machine.os == "linux" and (
                 "docker" in machine.labels or target["docker"] is True
