@@ -942,7 +942,7 @@
   function unchanged(shown, data) {
     const text = (entry, without) =>
       JSON.stringify({ ...entry, answeredHere: undefined, ...without });
-    const pending = { output: undefined, error: undefined };
+    const pending = { output: undefined, error: undefined, mcp: undefined };
     const nodes = [];
     for (let index = Math.max(shown.start, data.start); ; index++) {
       const known = shown.entries[index - shown.start];
