@@ -110,7 +110,7 @@ def rig(request, tmp_path, monkeypatch):
     monkeypatch.setattr(
         messages,
         "agents",
-        lambda wid, interactions=False, live=None, machine=None: [
+        lambda wid, interactions=False, live=None, machine=None, listed=None: [
             {"pane": "w1:p1", "session": SID, "agent": kind}
         ],
     )
