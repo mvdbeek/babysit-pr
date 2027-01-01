@@ -878,7 +878,7 @@
     if (item.tagName === "DETAILS") item.open = true;
     item.scrollIntoView({ block: "center" });
   }
-  function renderTranscript(data, follow) {
+  function renderTranscript(data, follow, nodes = []) {
     const controls = byId("ws-viewer-controls");
     controls.replaceChildren();
     if (data.sessions.length) {
@@ -909,7 +909,9 @@
     // Entries before `first` are no longer kept by the server.
     if (data.start > (data.first || 0)) content.append(earlierButton(data));
     const list = node("div", undefined, "ws-transcript");
-    viewer.nodes = data.entries.map((entry) => transcriptEntry(entry, agentName(data)));
+    viewer.nodes = data.entries.map(
+      (entry, index) => nodes[index] || transcriptEntry(entry, agentName(data)),
+    );
     content.append(list);
     groupTools();
     // A page opened at a search hit can read on towards the newest entries.
@@ -917,23 +919,47 @@
     syncInteraction();
     if (follow) byId("ws-viewer").scrollTop = byId("ws-viewer").scrollHeight;
   }
-  // The worker's answer in place of the kept page, leaving the reader where they were.
+  // The worker's answer in place of the kept page. Entries that are the same keep their
+  // place on the page, so what the reader opened, typed or scrolled to stays.
   function replaceKept(data) {
-    const same = viewer.data.session.id === data.session?.id;
+    const shown = viewer.data;
+    const same = shown.session.id === data.session?.id;
     const position = same ? readingPosition() : { end: true };
-    const opened = viewer.nodes.flatMap((item, index) =>
-      same && item.open ? [viewer.data.start + index] : [],
-    );
+    const focused = document.activeElement;
+    const search = byId("ws-viewer-controls").querySelector("input")?.value;
+    const nodes = same ? unchanged(shown, data) : [];
     viewer.data = data;
-    renderTranscript(data, Boolean(position?.end));
-    for (const index of opened) {
-      const item = viewer.nodes[index - data.start];
-      if (item?.tagName !== "DETAILS") continue;
-      item.open = true;
-      const group = item.closest(".ws-tool-group");
-      if (group) group.open = true;
-    }
+    renderTranscript(data, Boolean(position?.end), nodes);
+    const field = byId("ws-viewer-controls").querySelector("input");
+    if (field && search) field.value = search;
+    if (focused?.isConnected) focused.focus({ preventScroll: true });
+    else if (field && focused?.name === field.name && focused?.type === field.type)
+      field.focus({ preventScroll: true });
     restorePosition(position);
+  }
+  // The nodes of `shown` that still show their entry of `data`, by its place in `data`. A
+  // tool's output that arrived since is added to its node, as a poll adds it.
+  function unchanged(shown, data) {
+    const text = (entry, without) =>
+      JSON.stringify({ ...entry, answeredHere: undefined, ...without });
+    const pending = { output: undefined, error: undefined };
+    const nodes = [];
+    for (let index = Math.max(shown.start, data.start); ; index++) {
+      const known = shown.entries[index - shown.start];
+      const entry = data.entries[index - data.start];
+      // Numbered otherwise from here on: read again from its start, say.
+      if (!known || !entry || known.role !== entry.role) return nodes;
+      const item = viewer.nodes[index - shown.start];
+      if (text(known) === text(entry)) data.entries[index - data.start] = known;
+      else if (
+        entry.role === "tool" &&
+        !entry.questions &&
+        text(known, pending) === text(entry, pending)
+      )
+        updateTool(item, entry);
+      else continue;
+      nodes[index - data.start] = item;
+    }
   }
   // The live question box depends on the transcript; it is redrawn only while it is the
   // agents' box being shown, not a message standing in for it.
@@ -3495,6 +3521,7 @@
       optional(item.base) &&
       optional(item.commit) &&
       optional(item.session) &&
+      optional(item.shown) &&
       optional(item.path) &&
       (item.position === undefined || typeof item.position === "object")
     );
@@ -3588,6 +3615,8 @@
       base,
       commit,
       session,
+      // Which session the position is in, when none was chosen and the newest is not known.
+      shown: viewer.data?.kept ? viewer.data.session.id : undefined,
       position: readingPosition(),
     };
     tray = [item, ...tray.filter((other) => other.id !== id)].slice(0, TRAY_LIMIT);
@@ -3718,7 +3747,7 @@
         ? current.scope === item.scope &&
           (!item.base || current.base === item.base) &&
           current.commit === (item.commit ?? null)
-        : current.session === item.session);
+        : (current.data?.session?.id ?? null) === (item.shown ?? item.session));
     if (viewer !== current || !current.data || !same) return;
     restorePosition(item.position);
     const scroller = byId("ws-viewer");

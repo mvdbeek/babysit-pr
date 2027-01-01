@@ -961,6 +961,78 @@ def test_what_changed_far_back_since_a_page_was_kept_is_shown(page, worker, dash
     assert whole.headers["x-babysit-delta"] == kept.headers["x-babysit-version"]
 
 
+@pytest.mark.browser
+def test_what_the_reader_did_on_a_kept_page_stays(page, worker, dashboard_site, monkeypatch):
+    """An answer being typed, an opened tool group, a search and the place read up to, also
+    when the viewer is minimized before the worker has answered."""
+    port, remote = dashboard_site
+    key = quote(remote["key"], safe="")
+
+    def call(n, name, **value):
+        tool = {"type": "tool_use", "id": f"t{n}", "name": name, "input": value}
+        message = {"role": "assistant", "content": [tool]}
+        return {"type": "assistant", "cwd": str(worker.checkout), "message": message}
+
+    options = [{"label": "Red", "description": "r"}, {"label": "Blue", "description": "b"}]
+    question = {"question": "Which?", "header": "Colour", "options": options}
+    worker.claude.write_text(
+        jsonl(
+            *(claude_turn("user", worker.checkout, f"Message {n}.") for n in range(60)),
+            *(call(n, "Bash", command=f"run {n}") for n in range(5)),
+            call(9, "AskUserQuestion", questions=[question]),
+        )
+    )
+    later = time.time() + 5
+    os.utime(worker.claude, (later, later))
+    request(port, f"/api/workspace-transcript?key={key}&session={CLAUDE_SID}")
+    result = {"type": "tool_result", "tool_use_id": "t1", "content": "Arrived since"}
+    with worker.claude.open("a") as file:
+        message = {"role": "user", "content": [result]}
+        file.write(jsonl({"type": "user", "cwd": str(worker.checkout), "message": message}))
+    os.utime(worker.claude, (later, later))
+    with wv._lock:
+        wv._sessions.clear()
+    agent = {"pane": "w1:p1", "agent": "claude", "status": "blocked", "session": CLAUDE_SID}
+    agents = {
+        "agents": [{**agent, "title": "Task"}],
+        "sessions": [],
+        "path": str(worker.checkout),
+        "workspace": "mini/w1",
+        "url": None,
+        "machine": "mini",
+        "machine_label": "Mac mini",
+    }
+    page.route("**/api/workspace-agents?*", lambda route: route.fulfill(json=agents))
+    answer, read_there = threading.Event(), wv.remote_transcript
+    monkeypatch.setattr(
+        wv, "remote_transcript", lambda *a, **k: answer.wait(20) and read_there(*a, **k)
+    )
+    content, meta = kept_then(page, port), page.locator("#ws-viewer-meta")
+    group = content.locator(".ws-tool-group")
+    group.locator("> summary").click()
+    page.get_by_label("Search this checkout's transcripts").fill("needle")
+    typed = content.locator("form.ws-answer input[type=text]")
+    typed.fill("my long answer")
+    answer.set()
+    expect(meta).not_to_contain_text("checking")
+    expect(typed).to_have_value("my long answer")
+    expect(typed).to_be_focused()
+    expect(page.get_by_label("Search this checkout's transcripts")).to_have_value("needle")
+    assert group.evaluate("element => element.open")
+    expect(group).to_contain_text("Arrived since")
+    # Read up in a kept page, then minimized: restored to the same place.
+    answer.clear()
+    page.locator("#ws-viewer-controls").get_by_role("button", name="Refresh").click()
+    expect(meta).to_contain_text("checking")
+    target = content.get_by_text("Message 20.", exact=True)
+    target.evaluate("element => element.scrollIntoView({block: 'center'})")
+    page.get_by_role("button", name="Minimize workspace viewer").click()
+    answer.set()
+    page.locator(".ws-tray-restore").click()
+    expect(meta).not_to_contain_text("checking")
+    expect(target).to_be_in_viewport()
+
+
 # Hostile workers and session stores ----------------------------------------------
 
 
