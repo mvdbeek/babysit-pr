@@ -322,18 +322,34 @@ def workspaces_by_path(inventory):
 
 
 def checkout_index(inventory):
-    """Positions of checkouts by path, tracked repository and branch issue number.
+    """Positions of checkouts by what can tie a target to one.
 
-    A target can only match a checkout that shares one of these with it, so a snapshot
-    examines those few instead of comparing every target with every checkout.
+    That is its path, branch, upstream branch, branch issue number, tracked repository or
+    being a Sentry branch (``True``). A target can only match a checkout that shares one of
+    these with it, so a snapshot examines those few instead of comparing every target with
+    every checkout: one repository may have hundreds of both.
     """
-    index: dict[str, dict] = {"path": {}, "remote": {}, "number": {}}
+    keys = ("path", "remote", "number", "branch", "upstream", "sentry")
+    index: dict[str, dict] = {key: {} for key in keys}
     for position, item in enumerate(inventory["checkouts"]):
         index["path"].setdefault(item["path"], []).append(position)
         for slug in set(item["remotes"]):
             index["remote"].setdefault(slug, []).append(position)
         index["number"].setdefault(branch_number(item["branch"]), []).append(position)
+        index["branch"].setdefault(item["branch"], []).append(position)
+        if item["upstream"]:
+            index["upstream"].setdefault(item["upstream"][1], []).append(position)
+        if (item["branch"] or "").startswith("sentry-"):
+            index["sentry"].setdefault(True, []).append(position)
     return index
+
+
+def bound_paths(bound):
+    """The checkout paths of the watches in ``bound`` by pull request URL."""
+    paths: dict[str, set] = {}
+    for url, path, _ in bound:
+        paths.setdefault(url, set()).add(path)
+    return paths
 
 
 def is_issue(target):
@@ -1150,23 +1166,25 @@ class Workspaces:
                     {"id": task["id"], "start_at": task["start_at"]}
                 )
         watches = self.jobs()
+        # (PR URL, checkout path, branch) per watch, indexed once rather than
+        # rescanned for every target and checkout of a snapshot.
+        bound = {
+            (
+                (w.get("url") or "").rstrip("/"),
+                str(Path(w.get("cwd") or "/missing").resolve()),
+                w.get("snapshot", {}).get("pr", {}).get("head_branch") or w.get("branch"),
+            )
+            for w in watches
+            if w.get("machine") is None
+        }
         return {
             "associations": associations,
             "clones": clones,
             "operations": operations,
             "scheduled": scheduled,
             "watches": watches,
-            # (PR URL, checkout path, branch) per watch, indexed once rather than
-            # rescanned for every target and checkout of a snapshot.
-            "bound": {
-                (
-                    (w.get("url") or "").rstrip("/"),
-                    str(Path(w.get("cwd") or "/missing").resolve()),
-                    w.get("snapshot", {}).get("pr", {}).get("head_branch") or w.get("branch"),
-                )
-                for w in watches
-                if w.get("machine") is None
-            },
+            "bound": bound,
+            "bound_paths": bound_paths(bound),
         }
 
     def matches(self, pr, inventory, state=None):
@@ -1182,20 +1200,29 @@ class Workspaces:
         repos = repositories(pr)
         linked_prs = (pr.get("linked_prs") or []) if issue else []
         cwd = str(Path(pr["cwd"]).resolve()) if watch else None
-        # Only checkouts of the target's repositories, its watch directory, or (a hint
-        # for issues) its issue number can match; inventory order is kept.
+        # Only checkouts the checks below can accept are examined (see checkout_index);
+        # inventory order is kept.
         index = state.get("index") or checkout_index(inventory)
         if watch:
             positions = set(index["path"].get(cwd, ()))
+        elif sentry:
+            positions = set(index["sentry"].get(True, ()))
         else:
-            positions = {p for slug in repos for p in index["remote"].get(slug, ())}
+            paths = set(saved)
+            if not scratch and any(index["remote"].get(slug) for slug in repos):
+                url = canonical(pr)
+                by_url = state.get("bound_paths")
+                paths |= (bound_paths(state["bound"]) if by_url is None else by_url).get(url, set())
+            positions = {p for path in paths for p in index["path"].get(path, ())}
             if issue:
                 positions.update(index["number"].get(pr["number"], ()))
+            # Its own head, or for an issue that of each linked pull request.
+            for head in linked_prs if issue else [] if scratch else [pr]:
+                branch = head.get("head_branch")
+                positions.update(index["branch"].get(branch, ()))
+                positions.update(index["upstream"].get(branch, ()))
         for item in (inventory["checkouts"][p] for p in sorted(positions)):
             if watch and cwd != item["path"]:
-                continue
-            # Hundreds of Sentry groups are described per snapshot: skip cheaply.
-            if sentry and not (item["branch"] or "").startswith("sentry-"):
                 continue
             same = bool(repos & set(item["remotes"]))
             if not same and not issue:
@@ -1209,7 +1236,6 @@ class Workspaces:
             )
             bound = False
             if same and not watch and not sentry and not scratch:
-                url = url or canonical(pr)
                 bound = (url, item["path"], item["branch"]) in state["bound"]
             linked = None
             if watch:
@@ -1310,6 +1336,13 @@ class Workspaces:
                 saved[item["path"]] = self.association(pr, item, saved.get(item["path"]))
         matches, suggestions = self.matches(pr, inventory, state)
         clones = [c["path"] for c in inventory["clones"] if pr["repo"].lower() in c["remotes"]]
+        destination = None
+        if pr.get("kind") != "watch":
+            # Found once per repository and snapshot: it looks for directories.
+            free = state.setdefault("destinations", {})
+            if pr["repo"] not in free:
+                free[pr["repo"]] = self.destination(pr)
+            destination = free[pr["repo"]]
         choice = state["clones"].get(pr["repo"].lower())
         if (
             op
@@ -1340,7 +1373,7 @@ class Workspaces:
             "suggestions": suggestions,
             "clones": clones,
             "preferred_clone": choice if choice in clones else None,
-            "destination": None if pr.get("kind") == "watch" else self.destination(pr),
+            "destination": destination,
             "operation": op,
             "scheduled": sorted(
                 state.get("scheduled", {}).get(pr["id"], []), key=lambda t: t["start_at"]
@@ -1380,7 +1413,7 @@ class Workspaces:
             if time.monotonic() >= self.next_poll and not self.refreshing:
                 self.refreshing = True
                 threading.Thread(target=self.refresh, daemon=True).start()
-            inventory = copy.deepcopy(self.inventory)
+            inventory = self.inventory  # A scan replaces it; nothing changes it in place.
         described: dict[str, dict] = {"prs": {}, "issues": {}, "watches": {}, "sentry": {}}
         state = {
             **self.state(),

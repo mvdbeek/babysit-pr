@@ -18,6 +18,7 @@ the background, so one never opened here is kept as well.
 """
 
 import atexit
+import concurrent.futures
 import json
 import lzma
 import os
@@ -948,7 +949,17 @@ def remote_kept(home, machine, path):
     """A worker's sessions for its checkout with those kept here for it, as ``with_kept``.
 
     A worker that does not answer, or whose checkout is gone, still shows what was kept.
+    Both listings are asked for at once: each is a round trip of a second or more.
     """
+    forked: concurrent.futures.Future = concurrent.futures.Future()
+
+    def list_forks():
+        try:
+            forked.set_result(remote_forks(home, machine, path))
+        except BaseException as exc:  # Raised where the result is read.
+            forked.set_exception(exc)
+
+    threading.Thread(target=list_forks, name="remote-forks", daemon=True).start()
     try:
         listed = remote_sessions(home, machine, path)
     except (OSError, ValueError):
@@ -957,7 +968,7 @@ def remote_kept(home, machine, path):
             raise
         return kept
     try:
-        listed = [*listed, *remote_forks(home, machine, path)]
+        listed = [*listed, *forked.result()]
     except (OSError, ValueError):
         pass  # Its sessions are listed all the same.
     return with_kept(listed, machine.id, path)

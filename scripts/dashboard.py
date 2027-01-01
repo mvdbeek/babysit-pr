@@ -246,12 +246,13 @@ API_ROUTES = frozenset(
 )
 
 
-def agent_reviews_answer(reviews, query):
+def agent_reviews_answer(reviews, query, overview=None):
     """``GET /api/agent-reviews``: ``?url=<pull request>`` gives its reviews, newest first;
-    ``?heads=1`` the heads the sweep reviewed, by `owner/repo#number`; without either, every
-    reviewed pull request's newest review."""
+    ``?heads=1`` the heads the sweep reviewed, by `owner/repo#number`; ``?listed=1`` the
+    newest review of each pull request on the PRs page (of all until it first syncs);
+    without any, every reviewed pull request's newest review."""
     params = parse_qs(query)
-    if set(params) - {"url", "heads"}:
+    if set(params) - {"url", "heads", "listed"}:
         raise ValueError("Unknown agent reviews parameter")
     if params.get("heads") == ["1"]:
         return {"heads": reviews.heads()}
@@ -260,6 +261,11 @@ def agent_reviews_answer(reviews, query):
         if not match:
             raise ValueError("url must be a GitHub pull request")
         return {"reviews": reviews.for_pr(match[1], int(match[2]))}
+    if params.get("listed") == ["1"] and overview is not None:
+        value = overview.snapshot()
+        if value.get("synced_at"):
+            keys = {f"{pr['repo'].lower()}#{pr['number']}" for pr in value["prs"]}
+            return {"reviews": reviews.latest(keys)}
     return {"reviews": reviews.latest()}
 
 
@@ -506,6 +512,22 @@ def status(home):
     if workers:
         result["workers"] = workers
     return result
+
+
+def without_known_ended(value, known):
+    """A ``status`` answer that names its ended watches by a token (``ended``), and leaves
+    them out when ``known``, the token of those the page already holds, is the same.
+
+    They are most of the answer and hardly ever change, and the page polls every 5 seconds.
+    """
+    if value["error"]:
+        return value
+    ended = [job for job in value["jobs"] if job.get("details_omitted")]
+    value["ended"] = hashlib.sha256(json.dumps(ended).encode()).hexdigest()[:32]
+    if known == value["ended"]:
+        value["jobs"] = [job for job in value["jobs"] if not job.get("details_omitted")]
+        value["ended_unchanged"] = True
+    return value
 
 
 def cancel_watch(home, job_id):
@@ -1872,7 +1894,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             if route.path == "/api/status":
-                value = status(self.server.home)
+                value = without_known_ended(
+                    status(self.server.home), self.headers.get("X-Babysit-Ended")
+                )
                 if self.server.auth:
                     value["auth"] = self.server.auth.summary()
                 self.send_json(200, value)
@@ -2207,7 +2231,10 @@ class Handler(BaseHTTPRequestHandler):
             elif route.path == "/api/review-sweep":
                 self.send_json(200, sweep_settings.load(self.server.home))
             elif route.path == "/api/agent-reviews":
-                self.send_json(200, agent_reviews_answer(self.server.reviews, route.query))
+                self.send_json(
+                    200,
+                    agent_reviews_answer(self.server.reviews, route.query, self.server.overview),
+                )
             elif route.path == "/api/prs":
                 self.send_json(
                     200,

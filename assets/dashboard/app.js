@@ -824,7 +824,7 @@ async function handleFeedback(job, item = null) {
 // A request stalled across a phone's sleep would hold its caller's busy flag, and stop
 // that view refreshing, for minutes; give up after `timeout` milliseconds instead.
 // `signal` still cancels it. (AbortSignal.any is missing on older iOS.)
-async function get(url, { signal, timeout = 15000 } = {}) {
+async function get(url, { signal, timeout = 15000, headers } = {}) {
   const controller = new AbortController();
   const cancel = () => controller.abort();
   let timedOut = false;
@@ -835,7 +835,7 @@ async function get(url, { signal, timeout = 15000 } = {}) {
   if (signal?.aborted) cancel();
   signal?.addEventListener("abort", cancel);
   try {
-    const r = await fetch(url, { cache: "no-store", signal: controller.signal });
+    const r = await fetch(url, { cache: "no-store", signal: controller.signal, headers });
     const result = await r.json();
     if (!r.ok) throw Error(result.error || `HTTP ${r.status}`);
     return result;
@@ -2030,12 +2030,16 @@ function refreshOverviews(force = false) {
   if (!$("prs-panel").hidden) void refreshAgentReviews();
 }
 // Agents' reviews of pull requests (the review sweep's and pr-review rounds), the newest
-// per PR, read at most once a minute while the PR list is shown.
+// per listed PR, read while the PR list is shown: at most once a minute, or once the list
+// synced again, since it may then name a PR the last answer left out.
+let agentReviewsSynced = null;
 async function refreshAgentReviews() {
-  if (Date.now() - agentReviewsFetched < 60000) return;
+  const synced = prTable.data?.synced_at ?? null;
+  if (Date.now() - agentReviewsFetched < 60000 && synced === agentReviewsSynced) return;
   agentReviewsFetched = Date.now();
+  agentReviewsSynced = synced;
   try {
-    agentReviews = (await get("/api/agent-reviews")).reviews || {};
+    agentReviews = (await get("/api/agent-reviews?listed=1")).reviews || {};
     prTable.render();
   } catch {
     // The chips wait for the next minute's answer.
@@ -2069,12 +2073,29 @@ function agentReviewChip(pr) {
     .join("\n");
   return chip;
 }
+// Ended watches are most of the status and hardly ever change: the server leaves them out
+// while the token of those last received still stands.
+let endedWatches = { token: null, jobs: [] };
+async function loadStatus() {
+  const { token } = endedWatches;
+  const value = await get("/api/status", {
+    headers: token ? { "X-Babysit-Ended": token } : undefined,
+  });
+  if (value.ended_unchanged) {
+    value.jobs = [...value.jobs, ...endedWatches.jobs].sort(
+      (a, b) => (b.updated_at || 0) - (a.updated_at || 0),
+    );
+  } else if (value.ended) {
+    endedWatches = { token: value.ended, jobs: value.jobs.filter((job) => job.details_omitted) };
+  }
+  return value;
+}
 async function refresh(force = false) {
   refreshOverviews(force);
   if (busy) return;
   busy = true;
   try {
-    data = await get("/api/status");
+    data = await loadStatus();
     window.dashboardNotifications?.watcher(data);
     render();
     // Workers show their badges without waiting for the next machines poll.
