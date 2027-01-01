@@ -309,6 +309,10 @@
         state.query = null;
       });
   }
+  // Whether an entry's checkout is on a worker: its workspace, or its row, names one.
+  function onWorker(entry) {
+    return Boolean(entry.workspace?.includes("/") || entry.key?.startsWith("m:"));
+  }
   async function loadViewer(options = {}) {
     const current = viewer;
     if (!current) return;
@@ -366,25 +370,46 @@
         // A search hit opens its session around the entry found.
         const jump = current.jump;
         current.jump = null;
-        // Pictures are shown from the share, so whether there is one comes first.
-        const [data] = await Promise.all([
+        const read = (params) =>
           getJSON(
             "/api/workspace-transcript",
-            {
-              ...where(current.entry),
-              session: current.session,
-              before: options.before,
-              after: options.after,
-              later: options.later,
-              around: jump ?? undefined,
-            },
+            { ...where(current.entry), session: current.session, ...params },
             signal,
-          ),
+          );
+        // Reading on a worker takes seconds: what the dashboard kept of it shows first.
+        const first = !current.data && !Object.keys(options).length && (jump ?? null) === null;
+        // Pictures are shown from the share, so whether there is one comes first.
+        let [data] = await Promise.all([
+          read({
+            before: options.before,
+            after: options.after,
+            later: options.later,
+            around: jump ?? undefined,
+            kept: first && onWorker(current.entry) ? 1 : undefined,
+          }),
           artefacts.offer(),
         ]);
         if (token !== viewerRequest || viewer !== current) return;
+        let after = options.after;
+        if (data.kept) {
+          const shown = data;
+          const chosen = current.session;
+          current.data = shown;
+          current.session = shown.session.id;
+          renderTranscript(shown, true);
+          byId("ws-viewer-meta").textContent += " · checking for newer messages…";
+          // The session is named only if it was chosen: a newer one may have started.
+          after = Math.max(shown.start, shown.total - 20);
+          data = await read({ session: chosen, after });
+          if (token !== viewerRequest || viewer !== current) return;
+          if (data.session?.id !== shown.session.id) {
+            data = await read({ session: chosen });
+            if (token !== viewerRequest || viewer !== current) return;
+            after = undefined;
+          }
+        }
         current.session = data.session ? data.session.id : null;
-        if (options.after !== undefined && current.data && data.start === options.after) {
+        if (after !== undefined && current.data && data.start === after) {
           mergeTranscript(data);
         } else if (options.before !== undefined && current.data) {
           prependTranscript(data);

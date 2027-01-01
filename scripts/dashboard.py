@@ -834,6 +834,14 @@ class DashboardServer(ThreadingHTTPServer):
         self.workspaces.note_viewed(workspace_id, root, machine)
         return root
 
+    def kept_page(self, machine, workspace_id, path, session):
+        """``workspace_viewer.kept_page`` of a worker's workspace or checkout, or None."""
+        if path is None and isinstance(workspace_id, str):
+            path = workspace_viewer.last_checkout(machine, workspace_id)
+            if path is None and self.workspaces:
+                path = self.workspaces.recorded_checkout(workspace_id, machine)
+        return workspace_viewer.kept_page(machine, path, session) if path else None
+
     def server_close(self):
         super().server_close()
         self.apps.close()
@@ -2265,6 +2273,18 @@ class Handler(BaseHTTPRequestHandler):
                     )
                 # Read-only views own their failure boundary, like the inventory.
                 try:
+                    # The viewer's first look at a worker's transcript: what is kept here,
+                    # at once. It then asks for what is newer.
+                    if route.path == "/api/workspace-transcript" and single.pop("kept", ""):
+                        if set(single) - {"session"}:
+                            raise ValueError("Only the newest page is answered as kept")
+                        page = machine and self.server.kept_page(
+                            machine, workspace_id, path, single.get("session")
+                        )
+                        if page:
+                            self.server.apps.offer(page)
+                            self.send_json(200, page)
+                            return
                     if kept is not None:
                         pass  # Read from the store alone.
                     elif machine is not None and path is None:
