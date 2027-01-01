@@ -145,6 +145,8 @@ SEARCH_RESULTS = 100
 _lock = threading.Lock()
 # Listings being read from a worker now, for the requests that want the same one.
 _flights: dict[tuple, concurrent.futures.Future] = {}
+# How often each worker's listings were forgotten (``forget_remote_sessions``).
+_moves: dict[str, int] = {}
 _details: dict[str, tuple[tuple, dict | None]] = {}
 DETAIL_FILES = 20000
 # Subagent transcripts: how far each was searched for a checkout, by (file, checkout),
@@ -833,8 +835,12 @@ def remote_sessions(home, machine, path):
 def list_remote_sessions(home, machine, path):
     """Ask the worker for ``remote_sessions`` and keep its answer."""
     key = (machine.id, path)
+    with _lock:
+        moves = _moves.get(machine.id)
     listed = [remote_row(found) for found in probe(home, machine, "sessions", root=path)]
     with _lock:
+        if _moves.get(machine.id) != moves:
+            return listed
         _sessions.pop(key, None)
         _sessions[key] = (time.monotonic(), listed)
         while len(_sessions) > SESSION_LISTINGS:
@@ -967,10 +973,16 @@ def viewed(path):
 
 
 def forget_remote_sessions(machine):
-    """Drop a worker's cached listings, as after its sessions moved between stores."""
+    """Drop a worker's cached listings, as after its sessions moved between stores.
+
+    One being read now may predate the move: nobody else joins it, and it is not kept.
+    """
     with _lock:
+        _moves[machine.id] = _moves.get(machine.id, 0) + 1
         for key in [key for key in _sessions if key[0] == machine.id]:
             del _sessions[key]
+        for flight in [key for key in _flights if key[:2] == ("sessions", machine.id)]:
+            del _flights[flight]
 
 
 def remote_row(found):

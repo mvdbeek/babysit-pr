@@ -17,6 +17,7 @@ in the same request, unless the watch is in the middle of a repair. A resume may
 without a message, leaving the session waiting for the reader in Collie.
 """
 
+import concurrent.futures
 import contextlib
 import fcntl
 import hashlib
@@ -559,23 +560,24 @@ def docker_status(workspace_id, live=_UNSET, machine=None, listed=None):
         workspace_id, interactions=machine is None, live=live, machine=machine, listed=listed
     )
     if machine is not None:
-        # Each is a call to the worker or more, so all of them are asked for at once.
-        ahead = workspace_viewer.ahead
-        settings = [ahead(worker_settings, dict(target), machine) for target in result]
-        shown = [
-            ahead(shown_interaction, dict(target), machine)
-            if target["status"] == "blocked"
-            else None
-            for target in result
-        ]
+        # Each is a call to the worker or more, so they are made together, as many at once
+        # as it is asked anything else.
+        with concurrent.futures.ThreadPoolExecutor(machines.CHANNELS) as pool:
+            settings = [pool.submit(worker_settings, dict(target), machine) for target in result]
+            shown = [
+                pool.submit(shown_interaction, dict(target), machine)
+                if target["status"] == "blocked"
+                else None
+                for target in result
+            ]
         for target, observed, interaction in zip(result, settings, shown, strict=True):
             if interaction:
-                target["interaction"] = interaction()
+                target["interaction"] = interaction.result()
             target.update(
                 docker_supported=False,
                 docker_error="Docker access can only be inspected for agents on this Mac",
                 credential_grant=machine.os == "linux",
-                **observed(),
+                **observed.result(),
             )
             target["docker_grant"] = machine.os == "linux" and (
                 "docker" in machine.labels or target["docker"] is True

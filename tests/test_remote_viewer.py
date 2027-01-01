@@ -1355,6 +1355,35 @@ def test_requests_share_a_listing_being_read(worker, monkeypatch):
     assert len(calls) == 1 and not wv._flights
 
 
+def test_a_listing_begun_before_sessions_moved_is_neither_joined_nor_kept(worker, monkeypatch):
+    """As when a resume follows an account change while a viewer is reading the listing."""
+    started, go = threading.Event(), threading.Event()
+    fresh, path = wv.probe, str(worker.checkout)
+
+    def answer(*args, **kwargs):
+        listed = fresh(*args, **kwargs)
+        if not started.is_set():
+            started.set()
+            assert go.wait(10)
+            return [{**row, "account": "before"} for row in listed]
+        return [{**row, "account": "after"} for row in listed]
+
+    monkeypatch.setattr(wv, "probe", answer)
+    wv._sessions.clear()
+
+    def accounts(listed):
+        return {row["claude_account"] for row in listed}
+
+    early = wv.ahead(wv.remote_sessions, worker.home, worker.machine, path)
+    assert started.wait(10)
+    wv.forget_remote_sessions(worker.machine)
+    joined = wv.ahead(wv.remote_sessions, worker.home, worker.machine, path)
+    assert accounts(joined()) == {"after"}
+    go.set()
+    assert accounts(early()) == {"before"}
+    assert accounts(wv.remote_sessions(worker.home, worker.machine, path)) == {"after"}
+
+
 def test_a_workers_sessions_and_forks_are_asked_for_at_once(monkeypatch):
     both = threading.Barrier(2, timeout=10)
 
