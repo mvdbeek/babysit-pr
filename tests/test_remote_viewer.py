@@ -1391,6 +1391,87 @@ def test_agents_seen_before_are_asked_for_settings_with_the_lists(
     assert request(port, url)[1]["agents"] == [] and not agent_messages._seen_agents
 
 
+def test_what_is_new_in_a_transcript_is_asked_for_with_its_lists(
+    worker, dashboard_site, monkeypatch
+):
+    port, _ = dashboard_site
+    url = f"/api/workspace-transcript?workspace=mini%2Fw1&session={CLAUDE_SID}"
+    assert entries(request(port, url)[1]) == ["Fix it", "Done"]
+
+    def stale():
+        with wv._lock:
+            wv._sessions.clear()
+            wv._forks.clear()
+            for key, (_, *rest) in list(wv._checkouts.items()):
+                wv._checkouts[key] = (-1e9, *rest)
+
+    def say(text):
+        with worker.claude.open("a") as file:
+            file.write(jsonl(claude_turn("user", worker.checkout, text)))
+
+    together, asked = threading.Barrier(4, timeout=10), []
+    spaces, probe = wv.listed_spaces, wv.probe
+
+    def meet(name, call):
+        def wait(*args, **kwargs):
+            asked.append(name or args[2])
+            together.wait()  # Broken, and so raising, unless the others are asked meanwhile.
+            return call(*args, **kwargs)
+
+        return wait
+
+    monkeypatch.setattr(wv, "listed_spaces", meet("spaces", spaces))
+    monkeypatch.setattr(wv, "probe", meet(None, probe))
+    say("And this")
+    stale()
+    status, value = request(port, url)
+    assert status == 200 and entries(value) == ["Fix it", "Done", "And this"]
+    assert sorted(asked) == ["forks", "sessions", "spaces", "tail"]  # The tail only once.
+    # Another request read on meanwhile: what was asked early is not added again.
+    monkeypatch.setattr(together, "wait", lambda: None)
+    early = wv.tail_ahead(worker.home, worker.machine, str(worker.checkout), CLAUDE_SID)
+    say("Once")
+    assert entries(request(port, url)[1])[-1] == "Once"
+    page = wv.remote_transcript(
+        worker.home, worker.machine, str(worker.checkout), CLAUDE_SID, early=early
+    )
+    assert entries(page) == ["Fix it", "Done", "And this", "Once"]
+    # Nothing was kept of this one, so nothing is guessed.
+    assert wv.tail_ahead(worker.home, worker.machine, str(worker.checkout), SIBLING_SID) is None
+
+
+def test_new_text_is_not_asked_for_early_when_it_would_go_unused(worker, monkeypatch):
+    path, ids = str(worker.checkout), (worker.home, worker.machine)
+    wv.remote_transcript(*ids, path, CLAUDE_SID)
+    asked, go = [], threading.Event()
+    probe = wv.probe
+
+    def slow(home, machine, op, *args, **kwargs):
+        asked.append(op)
+        assert go.wait(10)
+        return probe(home, machine, op, *args, **kwargs)
+
+    monkeypatch.setattr(wv, "probe", slow)
+    # Asked twice at once, it is read once, for both.
+    reads = [wv.tail_ahead(*ids, path, CLAUDE_SID) for _ in range(2)]
+    deadline = time.monotonic() + 10
+    while not asked and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.1)
+    go.set()
+    assert reads[0][1]() == reads[1][1]() and asked == ["tail"]
+    # While a request reads the transcript on, another leaves that to it.
+    [file] = [str(s["_file"]) for s in wv.remote_sessions(*ids, path) if s["id"] == CLAUDE_SID]
+    with wv._reading["mini", file]:
+        assert wv.tail_ahead(*ids, path, CLAUDE_SID) is None
+    assert wv.tail_ahead(*ids, path, CLAUDE_SID)[1]()["offset"] == reads[0][0]["offset"]
+    # A session the worker no longer lists is shown as kept, never read on.
+    worker.claude.unlink()
+    wv._sessions.clear()
+    assert wv.remote_transcript(*ids, path, CLAUDE_SID)["session"]["archived"]
+    assert wv.tail_ahead(*ids, path, CLAUDE_SID) is None
+
+
 def test_requests_share_a_listing_being_read(worker, monkeypatch):
     started, go, calls = threading.Event(), threading.Event(), []
 

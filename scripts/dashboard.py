@@ -2323,15 +2323,22 @@ class Handler(BaseHTTPRequestHandler):
                             self.server.apps.offer(page)
                             self.send_json(200, page)
                             return
+                    last = path
+                    if machine is not None and path is None:
+                        last = self.server.likely_checkout(machine, workspace_id)
+                    early = None
+                    if machine is not None and last and route.path == "/api/workspace-transcript":
+                        # Its sessions and what is new in the one shown, while its checkout
+                        # is looked up again.
+                        workspace_viewer.ahead(
+                            workspace_viewer.remote_kept, self.server.home, machine, last
+                        )
+                        early = workspace_viewer.tail_ahead(
+                            self.server.home, machine, last, single.get("session")
+                        )
                     if kept is not None:
                         pass  # Read from the store alone.
                     elif machine is not None and path is None:
-                        last = self.server.likely_checkout(machine, workspace_id)
-                        if last and route.path == "/api/workspace-transcript":
-                            # Its sessions, while its checkout is looked up again.
-                            workspace_viewer.ahead(
-                                workspace_viewer.remote_kept, self.server.home, machine, last
-                            )
                         path = self.server.remote_checkout(machine, workspace_id)
                     elif path is None and route.path == "/api/workspace-diff":
                         path = self.server.workspace_checkout(workspace_id)
@@ -2400,6 +2407,7 @@ class Handler(BaseHTTPRequestHandler):
                                 path,
                                 single.get("session"),
                                 running=running,
+                                early=early,
                                 **positions,
                             )
                         )

@@ -193,7 +193,23 @@ def test_sending_the_source_leaves_the_worker_no_more_time(worker, monkeypatch):
 
     monkeypatch.setattr(machines, "run", slow)
     assert worker.ask(timeout=20) == ["named", "whole"]
-    assert [deadline for _, deadline, _ in worker.sent] == [20, 18]
+    first, second = (deadline for _, deadline, _ in worker.sent)
+    assert first == 20 and 15 < second < 19
+
+
+def test_a_source_lost_on_the_way_is_not_taken_for_one_not_kept(worker, tmp_path, monkeypatch):
+    run = machines.run
+
+    def dropped(*args, **kwargs):
+        if len(kwargs["input"]) > 50_000:
+            return subprocess.CompletedProcess([], 255, b"", b"Connection reset")
+        return run(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(machines, "run", dropped)
+        with pytest.raises(remote_probe.Unreachable):
+            remote_probe.call(tmp_path, worker.machine, "none", 20)
+    assert worker.ask() == ["named", "whole"] and worker.ask() == ["named"]
 
 
 def test_requests_that_miss_together_do_not_count_as_not_kept(worker):

@@ -1726,6 +1726,51 @@ def transcript(
     )
 
 
+def tail_ahead(home, machine, path, session=None):
+    """Ask now for what follows the part kept here of the transcript a worker's checkout
+    will most likely show: ``session``, or the newest. None when nothing was kept of it,
+    when it is being read on already, or when the worker did not list it the last time:
+    the answer, up to CHUNK bytes, would go unused.
+
+    Answers (the read asked for, a function that waits for it), for ``remote_transcript``
+    to use should its listing lead to that very read.
+    """
+    found = next(
+        (
+            row
+            for row in store().recorded(machine.id, str(path), KEPT_SESSIONS, session)
+            if session or not remote_probe.subagent_transcript(row["file"])
+        ),
+        None,
+    )
+    if found is None:
+        return None
+    with _lock:
+        reading = _reading.get((machine.id, found["file"]))
+        listings = [kept.get((machine.id, str(path))) for kept in (_sessions, _forks)]
+    if reading and reading.locked():
+        return None
+    known = [listing[1] for listing in listings if listing]
+    if len(known) == len(listings) and not any(
+        found["file"] == str(listed["_file"]) for rows in known for listed in rows
+    ):
+        return None
+    row = store().row(machine.id, found["file"])
+    if not row or not row["ready"]:
+        return None
+    asked = {
+        "file": found["file"],
+        "inode": row["inode"],
+        "offset": row["offset"],
+        "limit": CHUNK,
+    }
+    return asked, ahead(
+        shared,
+        ("tail", machine.id, *asked.values()),
+        functools.partial(probe, home, machine, "tail", **asked),
+    )
+
+
 def remote_transcript(
     home,
     machine,
@@ -1737,11 +1782,17 @@ def remote_transcript(
     around=None,
     later=None,
     running=None,
+    early=None,
 ):
-    """``transcript`` of a worker's checkout: its listing and new bytes, parsed here."""
+    """``transcript`` of a worker's checkout: its listing and new bytes, parsed here.
+    ``early`` is what ``tail_ahead`` answered, of a read already on its way."""
 
-    def tail(**args):
-        return probe(home, machine, "tail", **args)
+    def tail(timeout, **args):
+        nonlocal early
+        asked, early = early, None  # Only the first read can be the one asked for.
+        if asked and asked[0] == args:
+            return asked[1]()
+        return probe(home, machine, "tail", timeout=timeout, **args)
 
     return transcript_page(
         remote_kept(home, machine, path),
