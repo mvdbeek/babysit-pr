@@ -1440,6 +1440,38 @@ def test_what_is_new_in_a_transcript_is_asked_for_with_its_lists(
     assert wv.tail_ahead(worker.home, worker.machine, str(worker.checkout), SIBLING_SID) is None
 
 
+def test_new_text_is_not_asked_for_early_when_it_would_go_unused(worker, monkeypatch):
+    path, ids = str(worker.checkout), (worker.home, worker.machine)
+    wv.remote_transcript(*ids, path, CLAUDE_SID)
+    asked, go = [], threading.Event()
+    probe = wv.probe
+
+    def slow(home, machine, op, *args, **kwargs):
+        asked.append(op)
+        assert go.wait(10)
+        return probe(home, machine, op, *args, **kwargs)
+
+    monkeypatch.setattr(wv, "probe", slow)
+    # Asked twice at once, it is read once, for both.
+    reads = [wv.tail_ahead(*ids, path, CLAUDE_SID) for _ in range(2)]
+    deadline = time.monotonic() + 10
+    while not asked and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.1)
+    go.set()
+    assert reads[0][1]() == reads[1][1]() and asked == ["tail"]
+    # While a request reads the transcript on, another leaves that to it.
+    [file] = [str(s["_file"]) for s in wv.remote_sessions(*ids, path) if s["id"] == CLAUDE_SID]
+    with wv._reading["mini", file]:
+        assert wv.tail_ahead(*ids, path, CLAUDE_SID) is None
+    assert wv.tail_ahead(*ids, path, CLAUDE_SID)[1]()["offset"] == reads[0][0]["offset"]
+    # A session the worker no longer lists is shown as kept, never read on.
+    worker.claude.unlink()
+    wv._sessions.clear()
+    assert wv.remote_transcript(*ids, path, CLAUDE_SID)["session"]["archived"]
+    assert wv.tail_ahead(*ids, path, CLAUDE_SID) is None
+
+
 def test_requests_share_a_listing_being_read(worker, monkeypatch):
     started, go, calls = threading.Event(), threading.Event(), []
 
