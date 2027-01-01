@@ -10,8 +10,11 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
+import machines
 import pytest
 import remote_probe
 
@@ -123,3 +126,98 @@ def test_parallel_map_keeps_order_and_raises_the_first_failure_in_order():
         remote_probe.parallel_map(work, range(50), workers=2)
     # None start once a failure is seen.
     assert len(started) < 50
+
+
+@pytest.fixture
+def worker(tmp_path, monkeypatch):
+    """A worker that runs each probe here, what was sent to it, and how many ops ran."""
+    sent = []
+    machine = SimpleNamespace(label="Mac mini", ssh="mini.test", python=sys.executable)
+
+    def run(home, where, argv, *, timeout, input, max_output, env):
+        assert where is machine
+        request = json.loads(base64.b64decode(argv[-1]))
+        sent.append((len(input), request["deadline"], timeout))
+        return subprocess.run(argv, input=input, capture_output=True, timeout=timeout)
+
+    monkeypatch.setattr(machines, "run", run)
+    monkeypatch.setattr(machines, "remote_path", lambda path: path)
+    remote_probe._sent.clear()
+    remote_probe._send_whole.clear()
+
+    def ask(timeout=20):
+        sent.clear()
+        with pytest.raises(remote_probe.Failed, match="Unknown probe op"):
+            remote_probe.call(tmp_path, machine, "none", timeout)
+        return ["whole" if size > 50_000 else "named" for size, *_ in sent]
+
+    return SimpleNamespace(ask=ask, sent=sent, machine=machine)
+
+
+def test_the_source_is_sent_only_to_a_worker_that_has_not_kept_it(worker, tmp_path, monkeypatch):
+    assert worker.ask() == ["named", "whole"]
+    assert worker.ask() == ["named"] and worker.sent[0][0] < 5_000
+    # A deploy: another source, unknown there until it is sent once.
+    source = remote_probe.probe_source() + b"\n# A new deploy.\n"
+    monkeypatch.setattr(remote_probe, "probe_source", lambda: source)
+    assert worker.ask() == ["named", "whole"]
+    assert worker.ask() == ["named"]
+    # Bytecode the key did not sign counts as none.
+    for path in cached():
+        path.write_bytes(b"planted")
+    assert worker.ask() == ["named", "whole"]
+
+
+def test_a_worker_that_keeps_nothing_is_not_asked_twice_every_time(worker, tmp_path, monkeypatch):
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    link = tmp_path / "linked"
+    link.symlink_to(target)
+    monkeypatch.setenv("BABYSIT_PROBE_CACHE", str(link))
+    assert worker.ask() == ["named", "whole"] == worker.ask()
+    assert worker.ask() == ["whole"] == worker.ask()
+    # Once it does keep it, that is noticed when it is next asked by name.
+    monkeypatch.setenv("BABYSIT_PROBE_CACHE", str(tmp_path / "works"))
+    assert worker.ask() == ["whole"]
+    for key in remote_probe._send_whole:
+        remote_probe._send_whole[key] = 0
+    assert worker.ask() == ["named"] == worker.ask()
+
+
+def test_sending_the_source_leaves_the_worker_no_more_time(worker, monkeypatch):
+    run = machines.run
+
+    def slow(*args, **kwargs):
+        time.sleep(1.1)
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(machines, "run", slow)
+    assert worker.ask(timeout=20) == ["named", "whole"]
+    assert [deadline for _, deadline, _ in worker.sent] == [20, 18]
+
+
+def test_requests_that_miss_together_do_not_count_as_not_kept(worker):
+    started = threading.Barrier(3, timeout=10)
+    run = machines.run
+
+    def together(*args, **kwargs):
+        if len(kwargs["input"]) < 50_000:
+            started.wait()
+        return run(*args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(machines, "run", together)
+        with ThreadPoolExecutor(3) as pool:
+            for answer in [
+                pool.submit(
+                    remote_probe.call,
+                    Path(os.environ["BABYSIT_PROBE_CACHE"]),
+                    worker.machine,
+                    "none",
+                    20,
+                )
+                for _ in range(3)
+            ]:
+                with pytest.raises(remote_probe.Failed):
+                    answer.result()
+    assert not remote_probe._send_whole

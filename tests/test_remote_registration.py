@@ -257,7 +257,9 @@ def test_a_watch_on_a_worker_is_recorded_from_what_the_worker_shows(box, fake_to
         "codex",
     ]
     commands = [c["command"] for c in json.loads(fake_tools.read_text())["ssh"]]
-    assert len(commands) == 2  # The checkout, then the session.
+    # The checkout, then the session; the first is asked again with the probe's source,
+    # which a worker never asked before has not kept.
+    assert len(commands) == 3
     # The same path on two machines is two checkouts; on one machine it is one.
     with pytest.raises(ValueError, match="already owns"):
         register(box)

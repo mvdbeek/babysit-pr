@@ -173,7 +173,9 @@ def test_each_worker_is_scanned_with_one_ssh_call_and_listed(fleet):
     register(fleet["home"], MINI, BOX)
     plugin = wso.WorkspaceOverview(fleet["home"], FakeGitHub())
     value = plugin.collect()
-    assert sorted(fleet["ssh"]) == ["box", "mini"]
+    # One more the first time, to hand over the probe's source.
+    assert sorted(fleet["ssh"]) == ["box", "box", "mini", "mini"]
+    fleet["ssh"].clear()
     assert sorted(fleet["herdr"]) == [
         ("box", ("agent", "list")),
         ("box", ("workspace", "list")),
@@ -216,7 +218,7 @@ def test_each_worker_is_scanned_with_one_ssh_call_and_listed(fleet):
     }
     assert plugin.inventory_scope()["machines"] == ["box", "mini"]
     plugin.collect()
-    assert sorted(fleet["ssh"]) == ["box", "box", "mini", "mini"]
+    assert sorted(fleet["ssh"]) == ["box", "mini"]
 
 
 def test_clones_git_calls_bare_are_named_instead_of_silently_dropped(fleet):
@@ -582,9 +584,10 @@ def test_call_bounds_and_checks_the_worker_answer(
         "deadline": 5,
     }
     assert kwargs["max_output"] == remote_probe.MAX_STDOUT
-    # The loader that runs this file, signed for the worker's bytecode cache.
+    # The loader that names this file, for the bytecode of it the worker kept.
+    assert kwargs["input"] == remote_probe.probe_loader(tmp_path, whole=False)
     packed = base64.b64encode(zlib.compress(Path(remote_probe.__file__).read_bytes(), 9))
-    assert kwargs["input"] == remote_probe.probe_loader(tmp_path) and packed in kwargs["input"]
+    assert packed in remote_probe.probe_loader(tmp_path) and packed not in kwargs["input"]
 
 
 # A worker that is buggy, version-skewed or compromised -------------------------

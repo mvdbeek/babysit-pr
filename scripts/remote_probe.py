@@ -7046,8 +7046,15 @@ def probe_source():
 # this file costs a worker tens of milliseconds a call, several times that under load.
 # The cache is in the worker's home, which its agents may write, so the loader runs only
 # bytecode signed with the controller's key; the key never rests on the worker.
+# The packed source is most of what a call sends, over 100 KB, so it is left out at first:
+# a loader without it that finds no such bytecode runs nothing and says so by its exit
+# status and what it prints, and is sent again with it.
 PROBE_KEY = "probe-cache.key"
 MAX_PROBE_CODE = 16 * 1024 * 1024
+UNKNOWN_PROBE = 123
+SEND_SOURCE = "babysit-probe: send the source"
+# Seconds the source is sent at once to a worker that did not keep it the last time.
+RESEND = 600
 LOADER = r"""
 import base64, hashlib, hmac, marshal, os, stat, sys, zlib
 
@@ -7087,6 +7094,9 @@ def _babysit_probe_code(key, digest, packed):
                             return marshal.loads(body)
             except (OSError, ValueError, EOFError, TypeError):
                 pass
+        if not packed:
+            sys.stderr.write(__SEND_SOURCE__)
+            sys.exit(__UNKNOWN_PROBE__)
         source = zlib.decompress(base64.b64decode(packed))
         code = compile(source, "remote_probe.py", "exec", dont_inherit=True)
         if directory is None:
@@ -7115,7 +7125,11 @@ def _babysit_probe_code(key, digest, packed):
 
 exec(_babysit_probe_code(bytes.fromhex(__KEY__), __DIGEST__, __PACKED__), globals())
 """
-_loaders: dict[tuple[str, bytes], bytes] = {}
+_loaders: dict[tuple[str, bytes], tuple[bytes, bytes]] = {}
+# By (worker, loader): when the source was last sent there, and until when it is sent at
+# once, because the worker did not keep it.
+_sent: dict[tuple[tuple[str, str], bytes], float] = {}
+_send_whole: dict[tuple[tuple[str, str], bytes], float] = {}
 _loaders_lock = threading.Lock()
 
 
@@ -7146,26 +7160,57 @@ def probe_key(home):
     raise ValueError(f"Could not make the probe key {path}")
 
 
-def probe_loader(home):
-    """The script ``call`` runs: ``LOADER`` with this source and the controller's key."""
+def probe_loader(home, whole=True):
+    """The script ``call`` runs: ``LOADER`` with this source and the controller's key.
+    Not ``whole``, the source is only named, for a worker that kept its bytecode."""
     source = probe_source()
     digest = hashlib.sha256(source).hexdigest()
     key = probe_key(home)
     with _loaders_lock:
-        loader = _loaders.get((digest, key))
-    if loader is None:
+        loaders = _loaders.get((digest, key))
+    if loaders is None:
         packed = base64.b64encode(zlib.compress(source, 9)).decode()
-        loader = (
+        named = (
             LOADER.replace("__LIMIT__", str(MAX_PROBE_CODE))
+            .replace("__SEND_SOURCE__", repr(SEND_SOURCE))
+            .replace("__UNKNOWN_PROBE__", str(UNKNOWN_PROBE))
             .replace("__KEY__", repr(key.hex()))
             .replace("__DIGEST__", repr(digest))
-            .replace("__PACKED__", repr(packed))
-            .encode()
+        )
+        loaders = (
+            named.replace("__PACKED__", repr(packed)).encode(),
+            named.replace("__PACKED__", "''").encode(),
         )
         with _loaders_lock:
             _loaders.clear()  # Only the source as deployed now is sent.
-            _loaders[(digest, key)] = loader
-    return loader
+            _loaders[(digest, key)] = loaders
+            _sent.clear()
+            _send_whole.clear()
+    return loaders[0 if whole else 1]
+
+
+def _run_probe(run, home, worker, timeout):
+    """``run(loader, timeout)`` with the source only named, and again with all of it when
+    the worker has not kept it: then nothing of the request ran there yet."""
+    whole = probe_loader(home)
+    key = (worker, whole)
+    started = time.monotonic()
+    with _loaders_lock:
+        name_only = started >= _send_whole.get(key, 0)
+    if name_only:
+        result = run(probe_loader(home, whole=False), timeout)
+        if result.returncode != UNKNOWN_PROBE or SEND_SOURCE.encode() not in result.stderr:
+            return result
+        with _loaders_lock:
+            if _sent.get(key, started) < started:
+                _send_whole[key] = started + RESEND  # Sent before, and not kept.
+        timeout = int(timeout - (time.monotonic() - started))
+        if timeout < 1:
+            raise subprocess.TimeoutExpired("probe", timeout)
+    result = run(whole, timeout)
+    with _loaders_lock:
+        _sent[key] = time.monotonic()
+    return result
 
 
 def local_staging(home):
@@ -7196,7 +7241,7 @@ class Failed(ValueError):
 
 
 def call(home, machine, op, timeout, **args):
-    """Run ``op`` on a worker: this file's source on stdin, the arguments as base64 JSON.
+    """Run ``op`` on a worker: this file's loader on stdin, the arguments as base64 JSON.
 
     Raises ValueError with the worker's own words when it is unreachable, the probe
     fails or the answer is oversized or malformed; ``subprocess.TimeoutExpired`` when
@@ -7209,8 +7254,6 @@ def call(home, machine, op, timeout, **args):
     import machines  # The controller's transport; workers never import it.
     import owned_process
 
-    request = {"op": op, "args": args, "deadline": max(1, min(timeout, MAX_DEADLINE))}
-    payload = base64.b64encode(json.dumps(request).encode()).decode()
     env = None
     if machine is None:
         import github_cli
@@ -7227,17 +7270,26 @@ def call(home, machine, op, timeout, **args):
         python = machine.python
     if python.startswith(("/", "~")):
         python = machines.remote_path(python)
-    try:
-        result = machines.run(
+
+    def run(loader, timeout):
+        request = {"op": op, "args": args, "deadline": max(1, min(timeout, MAX_DEADLINE))}
+        payload = base64.b64encode(json.dumps(request).encode()).decode()
+        return machines.run(
             home,
             None if machine is _HERE else machine,
             # -S: no site hooks (.pth files, sitecustomize) run before the probe.
             [python, "-I", "-S", "-", PROTOCOL, payload],
             timeout=timeout,
-            input=probe_loader(home),
+            input=loader,
             max_output=MAX_STDOUT,
             env=env,
         )
+
+    try:
+        if machine is _HERE:
+            result = run(probe_loader(home), timeout)
+        else:
+            result = _run_probe(run, home, (machine.ssh, python), timeout)
     except owned_process.OutputLimitExceeded as exc:
         raise ValueError(f"{machine.label} probe answer exceeded {MAX_STDOUT} bytes") from exc
     stderr = result.stderr[-MAX_STDERR:].decode(errors="replace").strip()
