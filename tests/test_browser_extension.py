@@ -39,7 +39,7 @@ class FakeWorkspaces:
             }
         ]
 
-    def local_repositories(self, everything=False):
+    def local_repositories(self, everything=False, cached=False):
         return {"repos": [{"repo": "test/repo", "clone": "/fake/repo", "active": 1}], "idle": 0}
 
     def snapshot(self):

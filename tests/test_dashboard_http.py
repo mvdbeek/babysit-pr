@@ -421,6 +421,22 @@ def test_unexpected_errors_still_answer_with_json(serve, capsys):
     assert get(server, "/api/codex-update")[0] == 200
 
 
+def test_a_slow_request_is_logged_without_its_query(serve, capsys, monkeypatch):
+    server = serve()
+    assert get(server, "/api/codex-update?q=private")[0] == 200
+    assert "slow request" not in capsys.readouterr().err
+    monkeypatch.setattr(dashboard, "SLOW_REQUEST", 0)
+    assert get(server, "/api/codex-update?q=private")[0] == 200
+    # Logged once the response is out, so the client may have it first.
+    logged = ""
+    deadline = time.monotonic() + 10
+    while "slow request" not in logged and time.monotonic() < deadline:
+        time.sleep(0.01)
+        logged += capsys.readouterr().err
+    assert "slow request: GET '/api/codex-update' took " in logged
+    assert "private" not in logged
+
+
 class Server:
     server_port = 8765
     allowed_hosts: set[str] = set()
@@ -925,7 +941,7 @@ def test_wt_hands_a_worker_launch_through_the_dashboards_guard(serve, tmp_path):
 
 def test_a_repository_named_for_a_new_task_is_looked_up(serve):
     class Workspaces:
-        def local_repositories(self, everything):
+        def local_repositories(self, everything, cached):
             return {"repos": [], "idle": int(everything)}
 
         def repository(self, repo):
