@@ -90,8 +90,7 @@ def styled_screens() -> bool:
 
 
 def herdr(*args, machine: machines.Machine | None = None):
-    # herdr reaches a worker's server itself, so the command always runs here.
-    proc = machines.run(None, None, machines.herdr_argv(machine, *args), text=True, timeout=15)
+    proc = machines.herdr(machine, *args, text=True, timeout=15)
     if proc.returncode:
         error = RuntimeError if machine is None else Unreachable
         raise error(proc.stderr.strip() or proc.stdout.strip() or "herdr failed")

@@ -835,12 +835,17 @@ class DashboardServer(ThreadingHTTPServer):
         self.workspaces.note_viewed(workspace_id, root, machine)
         return root
 
+    def likely_checkout(self, machine, workspace_id):
+        """A worker's workspace's checkout as last seen or recorded, not asked there again."""
+        path = workspace_viewer.last_checkout(machine, workspace_id)
+        if path is None and self.workspaces:
+            path = self.workspaces.recorded_checkout(workspace_id, machine)
+        return path
+
     def kept_page(self, machine, workspace_id, path, session):
         """``workspace_viewer.kept_page`` of a worker's workspace or checkout, or None."""
         if path is None and isinstance(workspace_id, str):
-            path = workspace_viewer.last_checkout(machine, workspace_id)
-            if path is None and self.workspaces:
-                path = self.workspaces.recorded_checkout(workspace_id, machine)
+            path = self.likely_checkout(machine, workspace_id)
         return workspace_viewer.kept_page(machine, path, session) if path else None
 
     def server_close(self):
@@ -2151,10 +2156,16 @@ class Handler(BaseHTTPRequestHandler):
                 # A worker's row or workspace is read and messaged there; the machine
                 # comes from the inventory or the registry, never the client.
                 machine = None
-                spaces = listed = None
+                spaces = listed = asked = None
 
                 def ask_worker(path):
                     """Ask the worker at once for all this answer needs."""
+                    seen = agent_messages.settings_ahead(machine, path) if path else None
+                    if path and not seen:
+                        # Read while no agent runs there.
+                        workspace_viewer.ahead(
+                            workspace_viewer.remote_forks, self.server.home, machine, path
+                        )
                     if path:
                         workspace_viewer.ahead(
                             workspace_viewer.remote_sessions, self.server.home, machine, path
@@ -2162,6 +2173,7 @@ class Handler(BaseHTTPRequestHandler):
                     return (
                         workspace_viewer.ahead(workspace_viewer.listed_spaces, machine),
                         workspace_viewer.ahead(agent_messages.listed_agents, machine),
+                        seen,
                     )
 
                 if "key" in query or "watch" in query:
@@ -2173,7 +2185,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("The workspace experiment is disabled")
                     elif worker := self.server.workspace_overview.worker_checkout(query["key"][0]):
                         machine, path = worker
-                        spaces, listed = ask_worker(path)
+                        spaces, listed, asked = ask_worker(path)
                     else:
                         path = self.server.workspace_overview.checkout(query["key"][0])
                     workspace_id = workspace_viewer.checkout_workspace(path, machine, spaces)
@@ -2187,8 +2199,8 @@ class Handler(BaseHTTPRequestHandler):
                         if "accounts" not in query:
                             # Its checkout as last seen; if it is another by now, that one's
                             # sessions are asked for once it is known.
-                            last = workspace_viewer.last_checkout(machine, workspace_id)
-                            spaces, listed = ask_worker(last)
+                            last = self.server.likely_checkout(machine, workspace_id)
+                            spaces, listed, asked = ask_worker(last)
                         self.server.remote_checkout(machine, workspace_id, spaces)
                 if "accounts" in query:
                     # The Claude logins its agents can continue on, read on their machine.
@@ -2211,7 +2223,9 @@ class Handler(BaseHTTPRequestHandler):
                     # The workspace now open on this checkout: none once closed, another
                     # ID once reopened, which the viewer then follows.
                     live = workspace_viewer.live_workspace(workspace_id, machine, spaces)
-                    running = agent_messages.docker_status(workspace_id, live, machine, listed)
+                    running = agent_messages.docker_status(
+                        workspace_id, live, machine, listed, asked
+                    )
                     value = {
                         "agents": running,
                         # A subagent's session recorded elsewhere is offered only while
@@ -2228,6 +2242,8 @@ class Handler(BaseHTTPRequestHandler):
                         else live,
                         "url": live and collie_url(machine, live),
                     }
+                    if machine:
+                        agent_messages.note_agents(machine, value["path"], running)
                     agent_messages.name_accounts(value["agents"], value["sessions"])
                 value["machine_label"] = machine.label if machine else local_label(self.server.home)
                 # As New task names it, for a new agent started in this checkout.
@@ -2310,7 +2326,7 @@ class Handler(BaseHTTPRequestHandler):
                     if kept is not None:
                         pass  # Read from the store alone.
                     elif machine is not None and path is None:
-                        last = workspace_viewer.last_checkout(machine, workspace_id)
+                        last = self.server.likely_checkout(machine, workspace_id)
                         if last and route.path == "/api/workspace-transcript":
                             # Its sessions, while its checkout is looked up again.
                             workspace_viewer.ahead(
@@ -2623,6 +2639,7 @@ def serve(
 ):
     """Run the dashboard; the exit status asks launchd for a restart, or not."""
     sys.setswitchinterval(SWITCH_INTERVAL)
+    machines.keep_connections(home)
     auth_home = auth_home or dashboard_auth.DEFAULT_HOME
     # Before anything starts: enforce with a broken configuration must not serve.
     auth = dashboard_auth.load(auth_mode, auth_home, oidc_config)

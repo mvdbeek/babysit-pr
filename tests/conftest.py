@@ -56,6 +56,8 @@ if label:
   save(); print(json.dumps({'error':{'message':f'cannot reach {label}'}})); sys.exit(1)
 result={}
 if a[:2] == ['status','server']: result={'running':os.environ.get('FAKE_HERDR_RUNNING','true')=='true'}
+elif a[:2] == ['machine','list']:
+ save(); print(os.environ.get('FAKE_HERDR_SAVED','')); sys.exit(0)
 elif a[:2] == ['workspace','list']: result={'workspaces':data['workspaces']}
 elif a[:2] == ['agent','list']: result={'agents':data['agents']}
 elif a[:2] == ['worktree','open']:
