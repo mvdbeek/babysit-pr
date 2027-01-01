@@ -362,7 +362,7 @@ def resolved(path):
 def resolve_workspace(workspace_id, spaces, known=None):
     space = next((w for w in spaces if w.get("workspace_id") == workspace_id), None)
     if space is not None:
-        root = checkout_of(space)
+        root = checkout_of(space, now=True)
         if root is None:
             raise ValueError("That herdr workspace has no checkout to show")
     elif known and Path(known).is_dir():

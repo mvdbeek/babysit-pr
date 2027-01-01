@@ -749,6 +749,7 @@ def test_codex_rollouts_of_other_checkouts_are_looked_at_once(stores, monkeypatc
 
     away = rollout(5, f"{checkout.resolve()}-other")[1]
     below = rollout(6, f"{checkout.resolve()}/docs")[0]
+    os.utime(day, (1, 1))  # So the next change moves it, however coarse the clock.
     looked, details = [], wv.details
     monkeypatch.setattr(
         wv, "details", lambda file, agent: looked.append(str(file)) or details(file, agent)
@@ -771,6 +772,7 @@ def test_a_folder_is_listed_again_only_once_it_changed(tmp_path, monkeypatch):
     # Changed just now: another change could still carry the same time.
     assert wv.names_in(tmp_path) == wv.names_in(tmp_path) == ["a"] and len(listed) == 2
     monkeypatch.setattr(wv, "FOLDER_SETTLED", -1)
+    os.utime(tmp_path, (1, 1))  # So the next change moves it, however coarse the clock.
     assert wv.names_in(tmp_path) == wv.names_in(tmp_path) == ["a"] and len(listed) == 3
     (tmp_path / "b").touch()
     assert sorted(wv.names_in(tmp_path)) == ["a", "b"]
@@ -806,6 +808,7 @@ def test_a_rollout_replaced_by_one_of_another_checkout_is_listed_there(
     sid = f"{CODEX_SID[:-1]}8"
     file = day / f"rollout-x-{sid}.jsonl"
     write_jsonl(file, {"type": "session_meta", "payload": {"id": sid, "cwd": "/elsewhere"}})
+    os.utime(day, (1, 1))  # So the next change moves it, however coarse the clock.
     for _ in range(2):
         assert sid not in {s["id"] for s in wv.sessions(checkout)}
     moved = tmp_path / "moved.jsonl"
