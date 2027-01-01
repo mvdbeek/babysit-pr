@@ -6,6 +6,7 @@ import subprocess
 
 import pr_workspaces as pw
 import pytest
+from test_pr_workspaces_snapshot import Listed
 
 
 def git(cwd, *args):
@@ -129,8 +130,40 @@ def test_what_cannot_be_told_is_always_asked_of_git(clone, tmp_path):
     os.mkfifo(head)  # Never waited on.
     assert pw.clone_mark(clone) is None
     head.unlink()
-    head.write_text("ref: refs/../../../etc/passwd\n")
-    assert pw.clone_mark(clone) is None
+    # A path leading out, a NUL, and a form Git accepts but never writes.
+    for text in ("ref: refs/../../../etc/passwd", "ref: refs/heads/a\0b", "ref:refs/heads/main"):
+        head.write_text(text + "\n")
+        assert pw.clone_mark(clone) is None
     head.write_text("ref: refs/heads/main\n")
     (clone / ".git" / "reftable").mkdir()
     assert pw.clone_mark(clone) is None
+
+
+def test_a_branch_that_names_another_is_always_asked_of_git(clone):
+    git(clone, "symbolic-ref", "refs/heads/alias", "refs/heads/main")
+    git(clone, "symbolic-ref", "HEAD", "refs/heads/alias")
+    clones, wanted = pw.Clones(), {"test/repo"}
+    first = clones.worktrees(clone, wanted)
+    git(clone, "commit", "-q", "--allow-empty", "-m", "Two")
+    assert clones.worktrees(clone, wanted) == pw.clone_worktrees(clone, wanted) != first
+
+
+def test_one_damaged_clone_does_not_stop_the_scan(clone, tmp_path):
+    other = clone.parent / "other"
+    shutil.copytree(clone, other)
+    shutil.rmtree(other / ".git" / "worktrees")
+    (other / ".git" / "HEAD").write_text("ref: refs/heads/a\0b\n")
+    target = {
+        "id": "one",
+        "repo": "test/repo",
+        "number": 1,
+        "head_repo": "test/repo",
+        "head_branch": "main",
+        "url": "https://github.com/test/repo/pull/1",
+    }
+    manager = pw.Workspaces(tmp_path / "state", Listed("prs", [target]), lambda: [], clone.parent)
+    assert str(clone) in {found["path"] for found in manager.scan()["clones"]}
+    assert clone in manager.clones.known
+    shutil.move(clone, tmp_path / "elsewhere")
+    manager.scan()
+    assert clone not in manager.clones.known

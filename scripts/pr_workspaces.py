@@ -78,6 +78,7 @@ def collie_url(machine, workspace_id):
 # The portable wt/wti/wtpr implementation shipped next to this module.
 WORKTREE_HELPER = str(Path(__file__).resolve().with_name("wt.py"))
 POLL_SECONDS = 15
+OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 # How long a clone that looks unchanged is taken as such before Git is asked again.
 CLONE_RECHECK = 300
 # Sentry data is attacker-writable: Handle agents get read-only Sentry tools only.
@@ -349,12 +350,16 @@ def clone_mark(root):
 
         def head(directory):
             text = small_file(directory / "HEAD")
-            ref = text.removeprefix("ref: ")
-            if ref == text:
+            if OBJECT_ID.fullmatch(text):
                 return text, None
+            ref = text.removeprefix("ref: ")
             if not ref.startswith("refs/") or ".." in ref:
-                raise OSError("Unexpected HEAD")
-            return text, file_mark(git_dir / ref)
+                raise ValueError("Unexpected HEAD")
+            mark = file_mark(git_dir / ref)
+            # None while it is packed, or has no commit yet.
+            if mark and not OBJECT_ID.fullmatch(small_file(git_dir / ref)):
+                raise ValueError("A branch that names another one")
+            return text, mark
 
         marks: list = [
             *(file_mark(git_dir / name) for name in ("config", "config.worktree", "packed-refs")),
@@ -373,7 +378,7 @@ def clone_mark(root):
                         head(Path(entry.path)),
                     )
                 )
-    except OSError:
+    except (OSError, ValueError):  # ValueError also for a path with a NUL in it.
         return None
     return marks
 
@@ -402,6 +407,11 @@ class Clones:
         else:
             self.known.pop(root, None)
         return found
+
+    def keep(self, roots):
+        """Forget the clones a scan no longer looks at."""
+        for root in self.known.keys() - set(roots):
+            del self.known[root]
 
 
 def workspaces_by_path(inventory):
@@ -1188,6 +1198,7 @@ class Workspaces:
             # Git spawns dominate, where a clone changed; several clones resolve concurrently, merged in path order.
             with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
                 found = pool.map(lambda root: self.clones.worktrees(root, wanted), sorted(roots))
+            self.clones.keep(roots)
             for result in found:
                 if not result:
                     continue
