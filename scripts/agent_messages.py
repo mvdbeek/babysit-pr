@@ -307,7 +307,7 @@ def checkout_sessions(root, home=None, machine=None, parents=True):
     ]
 
 
-def fork_parents(root, home=None, machine=None):
+def fork_parents(root, home=None, machine=None, now=False):
     """The sessions of the subagents that worked in the checkout ``root`` though their
     session was recorded in another, as (that checkout, its row as ``recorded`` lists it).
 
@@ -315,11 +315,13 @@ def fork_parents(root, home=None, machine=None):
     with the parent conversation where it was recorded. One whose checkout is gone, or no
     longer has it, is left out, and so is the home folder or a checkout holding ``root``.
     A worker's probe takes only a checkout's top, so there the directory the session was
-    recorded in must be one.
+    recorded in must be one. Shown, they are as last listed (``recent_forks``); ``now``
+    lists this machine's again, for a message about to resume one.
     """
     try:
         if machine is None:
-            found = workspace_viewer.forks(root)
+            top = Path(root).resolve()
+            found = workspace_viewer.list_forks(top) if now else workspace_viewer.recent_forks(top)
         else:
             found = workspace_viewer.remote_forks(home, machine, root)
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -2519,7 +2521,8 @@ def resume(
     parent = None
     if chosen is None and into is None:
         parent = next(
-            (p for p in fork_parents(root, home, machine) if p[1]["id"] == session_id), None
+            (p for p in fork_parents(root, home, machine, now=True) if p[1]["id"] == session_id),
+            None,
         )
         if parent is not None:
             # The agent works in its own checkout: it is told which one the reader is in,

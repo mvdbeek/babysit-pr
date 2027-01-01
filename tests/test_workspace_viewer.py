@@ -701,6 +701,96 @@ def test_forks_are_listed_again_in_the_background_and_at_once_for_a_new_one(
     assert ids() == {"agent-a0", "agent-b0", "agent-c0"} and len(listings) == 3
 
 
+def test_a_checkouts_first_listing_of_forks_does_not_hold_up_its_sessions(stores, monkeypatch):
+    checkout, folder, _ = stores
+    monkeypatch.setattr(wv, "_forks", {})
+    root, go, begun = checkout.resolve(), threading.Event(), threading.Event()
+    row = {"id": "agent-a0", "_file": folder / f"{SID}.jsonl"}
+
+    def slow(root):
+        begun.set()
+        assert go.wait(10)
+        return [row]
+
+    monkeypatch.setattr(wv, "forks", slow)
+    monkeypatch.setattr(wv, "FORKS_WAIT", 0.01)
+    assert {s["id"] for s in wv.viewed(checkout)} == {SID, CODEX_SID}
+    assert begun.wait(10) and wv.recent_forks(root, wait=0.01) == []
+    go.set()
+    # The same listing answers once it is done.
+    assert wv.recent_forks(root, wait=10) == [row] or wv.recent_forks(root)[0]["id"] == "agent-a0"
+    # Without a session to show, they are waited for.
+    monkeypatch.setattr(wv, "_forks", {})
+    monkeypatch.setattr(wv, "sessions", lambda root: [])
+    monkeypatch.setattr(wv, "with_kept", lambda listed, machine, root: listed)
+    assert [s["id"] for s in wv.viewed(checkout)] == ["agent-a0"]
+
+
+def test_an_older_listing_of_forks_never_replaces_a_newer_one(monkeypatch):
+    monkeypatch.setattr(wv, "_forks", {})
+    wv.keep_forks(("", "/w"), ["new"], 20.0)
+    wv.keep_forks(("", "/w"), ["old"], 10.0)
+    assert wv._forks[("", "/w")] == (20.0, ["new"])
+
+
+def test_codex_rollouts_of_other_checkouts_are_looked_at_once(stores, monkeypatch):
+    checkout, _, day = stores
+    monkeypatch.setattr(wv, "_details", {})
+    monkeypatch.setattr(wv, "_folders", {})
+
+    def rollout(number, cwd):
+        sid = f"{CODEX_SID[:-1]}{number}"
+        file = day / f"rollout-x-{sid}.jsonl"
+        write_jsonl(file, {"type": "session_meta", "payload": {"id": sid, "cwd": cwd}})
+        return sid, file
+
+    away = rollout(5, f"{checkout.resolve()}-other")[1]
+    below = rollout(6, f"{checkout.resolve()}/docs")[0]
+    looked, details = [], wv.details
+    monkeypatch.setattr(
+        wv, "details", lambda file, agent: looked.append(str(file)) or details(file, agent)
+    )
+    assert {s["id"] for s in wv.sessions(checkout)} == {SID, CODEX_SID, below}
+    assert str(away) in looked
+    looked.clear()
+    # A new one is seen at once, though its folder was listed a moment ago.
+    new = rollout(7, str(checkout.resolve()))[0]
+    assert {s["id"] for s in wv.sessions(checkout)} == {SID, CODEX_SID, below, new}
+    assert str(away) not in looked and looked
+
+
+def test_a_folder_is_listed_again_only_once_it_changed(tmp_path, monkeypatch):
+    monkeypatch.setattr(wv, "_folders", {})
+    listed, listdir = [], os.listdir
+    monkeypatch.setattr(wv.os, "listdir", lambda path: listed.append(path) or listdir(path))
+    (tmp_path / "a").touch()
+    # Changed just now: another change could still carry the same time.
+    assert wv.names_in(tmp_path) == wv.names_in(tmp_path) == ["a"] and len(listed) == 2
+    os.utime(tmp_path, (1, 1))
+    assert wv.names_in(tmp_path) == wv.names_in(tmp_path) == ["a"] and len(listed) == 3
+    (tmp_path / "b").touch()
+    assert sorted(wv.names_in(tmp_path)) == ["a", "b"]
+    assert wv.names_in(tmp_path / "missing") == wv.names_in(tmp_path / "a") == []
+
+
+def test_a_session_found_elsewhere_is_looked_for_again_once_its_file_moved(stores, monkeypatch):
+    _, folder, _ = stores
+    monkeypatch.setattr(wv, "_found", {})
+    searches, search = [], wv.files_anywhere
+    monkeypatch.setattr(
+        wv, "files_anywhere", lambda session: searches.append(session) or search(session)
+    )
+    file = folder / f"{SID}.jsonl"
+    assert wv.session_anywhere(SID)["_file"] == wv.session_anywhere(SID)["_file"] == file
+    assert len(searches) == 1
+    moved = folder.with_name("-moved") / file.name
+    moved.parent.mkdir()
+    file.rename(moved)
+    assert wv.session_anywhere(SID)["_file"] == moved and len(searches) == 2
+    moved.unlink()
+    assert wv.session_anywhere(SID) is None
+
+
 def test_a_running_agents_session_is_read_wherever_it_was_recorded(stores, tmp_path):
     """An agent started in a pane that had left the checkout records its session under
     that directory; the workspace it runs in shows it all the same."""

@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import threading
 import time
+import types
 import uuid
 
 import agent_messages
@@ -447,6 +448,32 @@ def test_a_slow_request_is_logged_without_its_query(serve, capsys, monkeypatch):
         logged += capsys.readouterr().err
     assert "slow request: GET '/api/codex-update' took " in logged
     assert "private" not in logged
+
+
+def test_a_slow_requests_log_line_says_where_it_waited(serve, capsys, monkeypatch):
+    server = serve()
+    monkeypatch.setattr(dashboard, "SLOW_REQUEST", 0.05)
+    monkeypatch.setattr(dashboard.Stalls, "EVERY", 0.01)
+    answer = dashboard.Handler.answer
+
+    def waits(self, handler):
+        dashboard.threading.Event().wait(0.3)
+        answer(self, handler)
+
+    # A function of ours, as far as its file tells.
+    here = waits.__code__.replace(co_filename=dashboard.__file__, co_name="held_up")
+    monkeypatch.setattr(
+        dashboard.Handler,
+        "answer",
+        types.FunctionType(here, globals(), None, None, waits.__closure__),
+    )
+    assert get(server, "/api/codex-update?q=private")[0] == 200
+    logged = ""
+    deadline = time.monotonic() + 10
+    while "slow request" not in logged and time.monotonic() < deadline:
+        time.sleep(0.01)
+        logged += capsys.readouterr().err
+    assert " in held_up<guarded " in logged and "private" not in logged
 
 
 class Server:

@@ -2,6 +2,7 @@
 """Loopback dashboard with watch cancellation for the shared babysit-pr watcher."""
 
 import argparse
+import collections
 import contextlib
 import errno
 import functools
@@ -86,6 +87,62 @@ WRITE_CHUNK = 256 * 1024
 DRAIN_MAX = 256 * 1024
 # A request slower than this many seconds is noted in the dashboard log.
 SLOW_REQUEST = 1.0
+
+
+class Stalls:
+    """Where the requests under way spend their time, for the log line of a slow one.
+
+    Its CPU time tells that a request waited, not what for. Once it is older than
+    SLOW_REQUEST, a thread looks at which of our functions it is in, every EVERY seconds.
+    """
+
+    EVERY = 0.25
+    HERE = str(Path(__file__).resolve().parent) + os.sep
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.requests = {}
+        self.watching = False
+
+    def begin(self, started):
+        with self.lock:
+            self.requests[threading.get_ident()] = (started, collections.Counter())
+            start, self.watching = not self.watching, True
+        if start:
+            threading.Thread(target=self.watch, name="slow-requests", daemon=True).start()
+
+    def end(self):
+        """The functions this thread's request was most often seen in, as text."""
+        with self.lock:
+            _, seen = self.requests.pop(threading.get_ident())
+        return ", ".join(f"{place} {count}x" for place, count in seen.most_common(3))
+
+    def watch(self):
+        while True:
+            time.sleep(self.EVERY)
+            with self.lock:
+                if not self.requests:
+                    self.watching = False  # The next request starts another.
+                    return
+                late = time.monotonic() - SLOW_REQUEST
+                slow = {i: seen for i, (at, seen) in self.requests.items() if at <= late}
+                frames = sys._current_frames() if slow else {}
+                for ident, seen in slow.items():
+                    if place := self.place(frames.get(ident)):
+                        seen[place] += 1
+                del frames
+
+    def place(self, frame):
+        """The innermost two of our functions in ``frame``'s stack: names, never values."""
+        names: list[str] = []
+        while frame is not None and len(names) < 2:
+            if frame.f_code.co_filename.startswith(self.HERE):
+                names.append(frame.f_code.co_name)
+            frame = frame.f_back
+        return "<".join(names)
+
+
+STALLS = Stalls()
 # Seconds a busy thread keeps the interpreter lock while others wait (Python's default is
 # 0.005). A request waits this long after each of its file operations, so one that reads
 # hundreds of files beside a busy thread took many seconds.
@@ -1085,18 +1142,22 @@ class Handler(BaseHTTPRequestHandler):
     def guarded(self, handler):
         """Answer every request: an unexpected error is logged and becomes a 500."""
         started, cpu = time.monotonic(), time.thread_time()
+        # A stream lasts minutes by design.
+        streams = self.path.startswith("/api/events")
+        if not streams:
+            STALLS.begin(started)
         try:
             self.answer(handler)
         finally:
+            seen = "" if streams else STALLS.end()
             elapsed = time.monotonic() - started
-            # A stream lasts minutes by design.
-            if elapsed >= SLOW_REQUEST and not self.path.startswith("/api/events"):
+            if elapsed >= SLOW_REQUEST and not streams:
                 # Little CPU time of its own means it waited: for the interpreter lock, a
                 # process, or the client. The query may hold what someone typed: left out.
                 print(
                     f"{time.strftime('%Y-%m-%d %H:%M:%S')} slow request: {self.command} "
                     f"{self.path.partition('?')[0][:200]!a} took {elapsed:.1f}s "
-                    f"({time.thread_time() - cpu:.1f}s CPU)",
+                    f"({time.thread_time() - cpu:.1f}s CPU)" + (f" in {seen}" if seen else ""),
                     file=sys.stderr,
                     flush=True,
                 )
