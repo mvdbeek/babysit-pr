@@ -155,6 +155,17 @@ DETAIL_FILES = 20000
 _scanned: dict[tuple[str, str], tuple[int, int, bool]] = {}
 SCANNED_FILES = 20000
 _subagents: dict[str, tuple[tuple, dict | None]] = {}
+# The names in a folder by its path, as (its version, they); see ``names_in``.
+_folders: dict[str, tuple[tuple, list[str]]] = {}
+FOLDERS_KEPT = 5000
+# A path spelled the one way, so that one below a folder begins with the folder's.
+NORMAL = re.compile(r"(?:/(?!/|\./|\.\Z)[^/]+)+", re.S)
+# A folder changed this recently is listed again: the next change may carry the same time.
+FOLDER_SETTLED = 2
+# Where a session was found on this machine, by its ID and the stores looked in, and what
+# a path resolved to: each as (when, answer), looked up again after CHECKOUT_TTL.
+_found: dict[tuple, tuple[float, list[tuple[str, Path]]]] = {}
+_resolved: dict[str, tuple[float, str]] = {}
 # The store, opened on first use: the dashboard's (``use_store``), or a private one.
 _store_path: Path | None = None
 _store: transcript_store.Store | None = None
@@ -168,7 +179,8 @@ CHECKOUT_TTL = 30
 _sessions: dict[tuple[str, str], tuple[float, list[dict]]] = {}
 _forks: dict[tuple[str, str], tuple[float, list[dict]]] = {}
 SESSION_TTL = 30
-FORKS_KEPT = 600
+# How long an answer waits for a checkout's first listing of them.
+FORKS_WAIT = 0.25
 SESSION_LISTINGS = 50
 block_text = remote_probe.block_text
 claude_prompt = remote_probe.claude_prompt
@@ -287,6 +299,11 @@ def remember(workspace_id, root, spaces, *, recovered=False, machine=None):
     holds several unrelated workspaces.
     """
     key = (machine.id if machine else None, workspace_id)
+    beside = {
+        w["workspace_id"]
+        for w in spaces
+        if w.get("workspace_id") != workspace_id and checkout_of(w, machine) == root
+    }
     with _lock:
         _, known, others = _checkouts.pop(key, (0, None, frozenset()))
         if known != root:
@@ -295,21 +312,18 @@ def remember(workspace_id, root, spaces, *, recovered=False, machine=None):
         # is a reopen or was already beside the old one. Keep reading the checkout, but
         # do not select those workspaces as message recipients on that evidence alone.
         if recovered or any(w.get("workspace_id") == workspace_id for w in spaces):
-            others |= {
-                w["workspace_id"]
-                for w in spaces
-                if w.get("workspace_id") != workspace_id and checkout_of(w, machine) == root
-            }
+            others |= beside
         # Re-inserted last, so the newest is evicted last.
         _checkouts[key] = (time.monotonic(), root, others)
         while len(_checkouts) > 200:
             _checkouts.pop(next(iter(_checkouts)), None)
 
 
-def checkout_of(space, machine=None):
+def checkout_of(space, machine=None, now=False):
     """The resolved checkout a listed herdr workspace was opened on, if it still exists.
 
-    A worker's is the path its herdr names, never looked up on this filesystem.
+    A worker's is the path its herdr names, never looked up on this filesystem. ``now``
+    resolves it again rather than take what it was a moment ago.
     """
     if machine is not None:
         path = ((space.get("worktree") or {}) if isinstance(space, dict) else {}).get(
@@ -324,13 +338,31 @@ def checkout_of(space, machine=None):
             return path
         return None
     path = (space.get("worktree") or {}).get("checkout_path")
-    return str(Path(path).resolve()) if path and Path(path).is_dir() else None
+    if not path or not Path(path).is_dir():
+        return None
+    return str(Path(path).resolve()) if now else resolved(path)
+
+
+def resolved(path):
+    """``path`` resolved, kept for CHECKOUT_TTL: resolving looks at each folder above it,
+    and every open workspace's is compared."""
+    with _lock:
+        cached = _resolved.get(path)
+    if cached and time.monotonic() - cached[0] < CHECKOUT_TTL:
+        return cached[1]
+    found = str(Path(path).resolve())
+    with _lock:
+        _resolved.pop(path, None)
+        _resolved[path] = (time.monotonic(), found)
+        while len(_resolved) > 500:
+            _resolved.pop(next(iter(_resolved)), None)
+    return found
 
 
 def resolve_workspace(workspace_id, spaces, known=None):
     space = next((w for w in spaces if w.get("workspace_id") == workspace_id), None)
     if space is not None:
-        root = checkout_of(space)
+        root = checkout_of(space, now=True)
         if root is None:
             raise ValueError("That herdr workspace has no checkout to show")
     elif known and Path(known).is_dir():
@@ -394,7 +426,7 @@ def live_workspace(workspace_id, machine=None, spaces=None):
     listed = spaces()
     own = next((w for w in listed if w.get("workspace_id") == workspace_id), None)
     if own is not None:
-        if checkout_of(own, machine) != root:
+        if checkout_of(own, machine, now=True) != root:
             # The ID now names another checkout: never act on the remembered one.
             raise ValueError("That herdr workspace now shows another checkout; refresh")
         remember(workspace_id, root, listed, machine=machine)
@@ -701,6 +733,64 @@ def codex_store():
     return Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "sessions"
 
 
+def names_in(folder, listed=None):
+    """The names in ``folder``, listed again only once it changed; none if it is missing.
+
+    Each look at a file lets the other threads run first, so beside busy ones a request
+    that makes thousands takes seconds. A folder's time changes with its names, and when
+    a file is replaced. ``listed(names)`` is told each time it is listed again.
+    """
+    key = str(folder)
+    try:
+        info = os.stat(key)
+        with _lock:
+            cached = _folders.get(key)
+        current = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
+        if cached and cached[0] == current:
+            return cached[1]
+        settled = time.time() - max(info.st_mtime, info.st_ctime) > FOLDER_SETTLED
+        names = os.listdir(key)
+    except OSError:
+        return []
+    if listed:
+        listed(names)
+    if settled:
+        with _lock:
+            _folders.pop(key, None)
+            _folders[key] = (current, names)
+            while len(_folders) > FOLDERS_KEPT:
+                _folders.pop(next(iter(_folders)), None)
+    return names
+
+
+def codex_rollouts():
+    """Every Codex rollout of this machine: sessions/YEAR/MONTH/DAY/rollout-*.jsonl.
+
+    The details of those in a folder that changed are forgotten: one may be another
+    session's file now, moved there, or the same session's with another checkout.
+    """
+
+    def forget(folder, names):
+        with _lock:
+            for name in names:
+                _details.pop(f"{folder}/{name}", None)
+
+    folders = [str(codex_store())]
+    for _ in range(3):
+        folders = [
+            f"{folder}/{name}"
+            for folder in folders
+            for name in names_in(folder)
+            if not name.startswith(".") and "." not in name
+        ]
+    return [
+        f"{folder}/{name}"
+        for folder in folders
+        for name in names_in(folder, functools.partial(forget, folder))
+        if name.startswith("rollout-") and name.endswith(".jsonl")
+    ]
+
+
 def session_files(root=None):
     """Candidate transcript files: Claude folders for the checkout and its subdirectories
     (every folder without a ``root``), and every Codex rollout and agy transcript (each
@@ -708,41 +798,52 @@ def session_files(root=None):
     # Claude names a project folder after its cwd, every other character a dash.
     folder = None if root is None else re.sub(r"[^A-Za-z0-9]", "-", str(root))
     for home in claude_accounts.homes():
-        try:
-            folders = [
-                entry
-                for entry in (home / "projects").iterdir()
-                if folder is None or entry.name == folder or entry.name.startswith(folder + "-")
-            ]
-        except OSError:
-            folders = []
-        for entry in folders:
-            for path in entry.glob("*.jsonl"):
-                yield "claude", path
-    for path in codex_store().glob("*/*/*/rollout-*.jsonl"):
-        yield "codex", path
+        projects = home / "projects"
+        for name in names_in(projects):
+            if folder is None or name == folder or name.startswith(folder + "-"):
+                for file in names_in(projects / name):
+                    if file.endswith(".jsonl"):
+                        yield "claude", projects / name / file
+    rollouts = codex_rollouts()
+    for path in rollouts if root is None else maybe_recorded_in(rollouts, root):
+        yield "codex", Path(path)
     for path in agy_cli.transcripts():
         yield "agy", path
 
 
-def session_store(agent, file):
+def maybe_recorded_in(rollouts, root):
+    """Those of ``rollouts`` not known to be recorded outside ``root``. A rollout's first
+    line says where it was and is never changed in place, so while its folder is the
+    same (``codex_rollouts``) the others need no other look."""
+    with _lock:
+        known = [_details.get(path, (None, None))[1] for path in rollouts]
+    top = f"{root}/"
+    return [
+        path
+        for path, found in zip(rollouts, known, strict=True)
+        if not found or f"{found['cwd']}/".startswith(top) or not NORMAL.fullmatch(found["cwd"])
+    ]
+
+
+def session_store(agent, file, homes=claude_accounts.homes):
     """The session store of this machine that ``file`` is in, as ``session_files`` names
     its files: a Claude home's ``projects``, or Codex's ``sessions``. None for any other,
-    agy's among them: its transcript alone would not resume a conversation."""
+    agy's among them: its transcript alone would not resume a conversation. ``homes`` is
+    what lists the Claude homes, kept over the rows of one listing."""
     file = Path(file)
     if ".." in file.parts or file.suffix != ".jsonl":
         return None
     if agent == "claude":
-        stores = [home / "projects" for home in claude_accounts.homes()]
+        stores = [home / "projects" for home in homes()]
         return next((found for found in stores if file.parent.parent == found), None)
     codex = codex_store()
     below = agent == "codex" and file.name.startswith("rollout-") and len(file.parents) > 3
     return codex if below and file.parents[3] == codex else None
 
 
-def session_of(agent, file, root=None):
+def session_of(agent, file, root=None, account=None):
     """A session file as the listings name it; None unless it records a session, in
-    ``root`` or below it where one is given."""
+    ``root`` or below it where one is given. ``account`` is as for ``session_row``."""
     found = details(file, agent)
     if (
         not found
@@ -750,15 +851,16 @@ def session_of(agent, file, root=None):
         or (root is not None and not Path(found["cwd"]).is_relative_to(root))
     ):
         return None
-    return session_row(agent, file, found)
+    return session_row(agent, file, found, account)
 
 
 def sessions(path):
     """Agent sessions recorded in this checkout or below it, newest first."""
     root = Path(path).resolve()
     listed = []
+    account = functools.cache(account_of)
     for agent, file in session_files(root):
-        session = session_of(agent, file, root)
+        session = session_of(agent, file, root, account)
         if session is None:
             continue
         listed.append(session)
@@ -766,8 +868,22 @@ def sessions(path):
     return listed[:MAX_SESSIONS]
 
 
-def session_row(agent, file, found):
-    """A listing's row for a session with these ``details``, or None once its file is gone."""
+def account_of(folder):
+    """What a row says of the Claude login whose project ``folder`` its file is in."""
+    home = claude_accounts.transcript_home(folder / "session.jsonl")
+    account = claude_accounts.account_name(home) if home else None
+    if not home or (account is None and home == claude_accounts.current_home()):
+        return {}
+    return {
+        "claude_config_dir": str(home),
+        "claude_config_env": claude_accounts.config_environment(home),
+        "claude_account": account,
+    }
+
+
+def session_row(agent, file, found, account=None):
+    """A listing's row for a session with these ``details``, or None once its file is gone.
+    ``account`` is ``account_of``, kept over the rows of one listing."""
     try:
         stat = file.stat()
     except OSError:
@@ -783,40 +899,60 @@ def session_row(agent, file, found):
         "_cwd": found["cwd"],
     }
     if agent == "claude":
-        home = claude_accounts.transcript_home(file)
-        account = claude_accounts.account_name(home) if home else None
-        if home and (account is not None or home != claude_accounts.current_home()):
-            row.update(
-                claude_config_dir=str(home),
-                claude_config_env=claude_accounts.config_environment(home),
-                claude_account=account,
-            )
+        row.update((account or account_of)(file.parent))
     return row
 
 
-def session_anywhere(session):
+def session_anywhere(session, recent=False):
     """A session's row wherever on this machine it was recorded, or None.
 
     ``sessions`` lists what was recorded in the checkout. An agent started in a pane
     that had left the checkout records its session under that other directory, though
-    herdr lists it in the checkout's workspace.
+    herdr lists it in the checkout's workspace. ``recent`` takes the files found in the
+    last CHECKOUT_TTL seconds, for a viewer that asks again every few.
     """
+    key = (session, Path.home(), os.environ.get("CLAUDE_CONFIG_DIR"), codex_store())
+    with _lock:
+        cached = _found.get(key) if recent else None
+    if cached and time.monotonic() - cached[0] < CHECKOUT_TTL:
+        rows = session_rows(session, cached[1])
+        if len(rows) == len(cached[1]):  # None of them is gone.
+            return max(rows, key=lambda s: s["updated"])
+    rows = session_rows(session, files_anywhere(session))
+    if rows:
+        with _lock:
+            _found.pop(key, None)
+            _found[key] = (time.monotonic(), [(r["agent"], r["_file"]) for r in rows])
+            while len(_found) > 500:
+                _found.pop(next(iter(_found)), None)
+    return max(rows, key=lambda s: s["updated"], default=None)
+
+
+def files_anywhere(session):
+    """The files on this machine named as ``session``'s transcript, as (agent, file)."""
     files = [
         ("claude", file)
         for home in claude_accounts.homes()
         for file in (home / "projects").glob(f"*/{session}.jsonl")
     ]
     # A rollout is named rollout-STARTED-SESSION.jsonl.
-    files += [("codex", file) for file in codex_store().glob(f"*/*/*/rollout-*-{session}.jsonl")]
+    files += [
+        ("codex", Path(path)) for path in codex_rollouts() if path.endswith(f"-{session}.jsonl")
+    ]
     if agy_cli.transcript_session(agy_cli.brain() / session / "/".join(agy_cli.TRANSCRIPT)):
         files.append(("agy", agy_cli.transcript(session)))
+    return files
+
+
+def session_rows(session, files):
+    """The rows of those of ``files`` that record ``session``."""
     rows = []
     for agent, file in files:
         found = details(file, agent)
         row = session_row(agent, file, found) if found and found["id"] == session else None
         if row:
             rows.append(row)
-    return max(rows, key=lambda s: s["updated"], default=None)
+    return rows
 
 
 def remote_sessions(home, machine, path):
@@ -944,6 +1080,7 @@ def remote_forks(home, machine, path):
 def list_remote_forks(home, machine, path):
     """Ask the worker for ``remote_forks`` and keep its answer."""
     key = (machine.id, path)
+    began = time.monotonic()
     listed = [
         fork_row(
             found["id"],
@@ -959,15 +1096,17 @@ def list_remote_forks(home, machine, path):
     ]
     for row in listed:
         row["title"] = remote_probe.display_text(row["title"])
-    keep_forks(key, listed)
+    keep_forks(key, listed, began)
     return listed
 
 
-def recent_forks(root, session=None):
-    """``forks`` of the checkout ``root`` as last listed, FORKS_KEPT seconds at most.
+def recent_forks(root, session=None, wait=None):
+    """``forks`` of the checkout ``root`` as last listed.
 
-    Listing them looks at every subagent transcript of this machine. Older than
-    SESSION_TTL, they are listed again for the next request while this one goes on.
+    Listing them looks at every subagent transcript of this machine, which beside busy
+    threads takes seconds. Older than SESSION_TTL, they are listed again for the next
+    request while this one goes on. Never listed yet, they are waited for ``wait``
+    seconds, and left to the next request after that; without it, as long as it takes.
     A ``session`` named like a fork that neither they nor the store have is looked for
     at once, not by a listing under way, which may have begun before it was there.
     """
@@ -975,20 +1114,23 @@ def recent_forks(root, session=None):
     with _lock:
         cached = _forks.get(key)
         listing = ("forks", *key) in _flights
-    age = time.monotonic() - cached[0] if cached else FORKS_KEPT
-    if cached is None or age >= FORKS_KEPT:
-        return shared(("forks", *key), lambda: list_forks(root))
+    rows = cached[1] if cached else []
     if (
         session
         and remote_probe.SUBAGENT.fullmatch(session)
-        and all(row["id"] != session for row in cached[1])
+        and all(row["id"] != session for row in rows)
         and not store().recorded("", str(root), 1, session=session)
     ):
         return list_forks(root)
-    if age >= SESSION_TTL and not listing:
+    if cached is None:
+        answer = ahead(shared, ("forks", *key), lambda: list_forks(root))
+        with contextlib.suppress(concurrent.futures.TimeoutError):
+            return answer(wait)
+        return []
+    if time.monotonic() - cached[0] >= SESSION_TTL and not listing:
         ahead(shared, ("forks", *key), lambda: list_forks(root))
     found = []
-    for row in cached[1]:
+    for row in rows:
         with contextlib.suppress(OSError):  # Gone since: the store has it.
             info = row["_file"].stat()
             found.append({**row, "updated": info.st_mtime, "size": info.st_size})
@@ -997,15 +1139,19 @@ def recent_forks(root, session=None):
 
 def list_forks(root):
     """List ``forks`` of ``root`` now, and keep them for ``recent_forks``."""
+    began = time.monotonic()
     listed = forks(root)
-    keep_forks(("", str(root)), listed)
+    keep_forks(("", str(root)), listed, began)
     return listed
 
 
-def keep_forks(key, listed):
+def keep_forks(key, listed, began):
+    """Keep a listing begun at ``began``, unless one begun later was kept meanwhile."""
     with _lock:
+        if key in _forks and _forks[key][0] > began:
+            return
         _forks.pop(key, None)
-        _forks[key] = (time.monotonic(), listed)
+        _forks[key] = (began, listed)
         while len(_forks) > SESSION_LISTINGS:
             _forks.pop(next(iter(_forks)), None)
 
@@ -1014,7 +1160,10 @@ def viewed(path, session=None):
     """What the transcript view lists for this machine's checkout: its sessions, the
     subagent transcripts that worked in it, and those the store kept for it."""
     root = Path(path).resolve()
-    return with_kept([*sessions(root), *recent_forks(root, session)], "", root)
+    listed = sessions(root)
+    # With nothing else to show, its subagents are waited for.
+    wait = FORKS_WAIT if listed else None
+    return with_kept([*listed, *recent_forks(root, session, wait)], "", root)
 
 
 def forget_remote_sessions(machine):
@@ -1594,17 +1743,18 @@ def with_kept(listed, machine, root):
     files = {str(session["_file"]) for session in listed}
     ids = {session["id"] for session in listed}
     kept = []
+    homes = functools.cache(claude_accounts.homes)
     for row in store().recorded(machine, str(root), KEPT_SESSIONS + len(listed)):
         if row["file"] in files or row["session"] in ids:
             continue
         ids.add(row["session"])
-        kept.append(kept_listing(row, machine))
+        kept.append(kept_listing(row, machine, homes))
     found = [*listed, *kept[: max(0, KEPT_SESSIONS - len(listed))]]
     found.sort(key=lambda s: s["updated"] or 0, reverse=True)
     return found
 
 
-def kept_listing(row, machine):
+def kept_listing(row, machine, homes=claude_accounts.homes):
     """A listing entry for a session the store ``recorded`` for a checkout of ``machine``
     ("" for this one): ``archived`` when it is a worker's or its file is gone."""
     session = {
@@ -1623,12 +1773,21 @@ def kept_listing(row, machine):
             not machine
             and row["raw_size"]
             and row["raw_size"] >= (row["size"] or 0)
-            and session_store(row["agent"], row["file"])
+            and session_store(row["agent"], row["file"], homes)
         ):
             session["restorable"] = True
     else:
         # Listed no longer only because newer ones filled the list: read on as ever.
         session["_file"] = Path(row["file"])
+        # Or a fork whose listing is still under way: it says so all the same.
+        if remote_probe.subagent_transcript(row["file"]):
+            with contextlib.suppress(OSError, ValueError):
+                if facts := subagent_facts(session["_file"]):
+                    session.update(
+                        fork_of=session["_file"].parent.parent.name,
+                        recorded_in=facts["cwd"],
+                        subagent=facts["subagent"],
+                    )
     return session
 
 
@@ -1767,7 +1926,8 @@ def transcript(
         around,
         later,
         unlisted_session(
-            kept_beyond("", Path(path).resolve()), elsewhere(running, session_anywhere)
+            kept_beyond("", Path(path).resolve()),
+            elsewhere(running, functools.partial(session_anywhere, recent=True)),
         ),
         newest,
     )
@@ -1941,7 +2101,14 @@ def transcript_page(
         # A session recorded here before any subagent of another that worked here.
         chosen = next(
             (s for s in listed if s["id"] == prefer),
-            next((s for s in listed if not s.get("fork_of")), listed[0]),
+            next(
+                (
+                    s
+                    for s in listed
+                    if not s.get("fork_of") and not remote_probe.SUBAGENT.fullmatch(s["id"])
+                ),
+                listed[0],
+            ),
         )
     else:
         if not isinstance(session, str) or not SESSION.match(session):
