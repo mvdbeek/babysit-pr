@@ -300,6 +300,8 @@
     viewer.data = null;
     viewer.nodes = [];
     resetViewer("Loading…");
+    // The transcript a question waited for is no longer on its way.
+    if (byId("ws-agent-interaction").dataset.state === "loading") syncInteraction();
     void loadViewer();
   }
   function setMode(mode) {
@@ -1363,7 +1365,6 @@
       return { error: "The connection dropped; check the question in Collie." };
     }
   }
-  // Agents arrive after the transcript: open questions are drawn again with them.
   // Whether a form in `element` is being filled in: it is then left alone.
   function filling(element) {
     return (
@@ -1371,6 +1372,7 @@
       Boolean(element.querySelector("form :checked, form input[type=text]:not(:placeholder-shown)"))
     );
   }
+  // Agents arrive after the transcript: open questions are drawn again with them.
   function refreshQuestions() {
     if (viewer?.mode !== "transcript" || !viewer.data?.entries) return;
     viewer.data.entries.forEach((entry, index) => {

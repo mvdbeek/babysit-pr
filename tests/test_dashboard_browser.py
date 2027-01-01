@@ -5585,6 +5585,14 @@ def test_a_question_before_the_first_entries_is_drawn_once_they_are_all_there(
     expect(interaction).to_contain_text("Loading the question…")
     answer = page.get_by_role("button", name="Answer in w1:p2")
     expect(answer).to_have_count(0)
+    # Looking elsewhere meanwhile, it is answered there.
+    page.locator("#ws-view-artefacts").evaluate("tab => tab.click()")
+    expect(interaction).to_contain_text("Live question from the agent")
+    expect(answer).to_have_count(1)
+    held.clear()
+    page.locator("#ws-view-transcript").click()
+    expect(interaction).to_contain_text("Loading the question…")
+    expect(answer).to_have_count(0)
     [(route, whole)] = held
     route.fulfill(json=whole)
     expect(page.locator("#ws-viewer .ws-transcript .ws-question form")).to_have_count(1)
