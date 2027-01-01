@@ -233,8 +233,12 @@ class Feed:
                 reasons.append(reason("feedback", "answer", text))
             # Once its checkout is gone there is nothing left to clean up; the watch
             # stays in the Watcher's history but stops asking for attention.
+            # A worker's is never looked for here: macOS mounts /home on demand, so each of
+            # its paths there took 10 ms or more to say it does not exist.
             checkout = job.get("cwd")
-            if job.get("cleanup_ready") and (not checkout or os.path.isdir(checkout)):
+            if job.get("cleanup_ready") and (
+                not checkout or (not job.get("machine") and os.path.isdir(checkout))
+            ):
                 outcome = (job.get("pr_outcome") or "finished").capitalize()
                 reasons.append(
                     reason(

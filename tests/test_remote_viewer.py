@@ -20,6 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import quote
 
+import agent_messages
 import dashboard
 import dufs_share
 import machines
@@ -1288,6 +1289,99 @@ def test_tail_never_follows_a_folder_swapped_for_a_symlink(worker, monkeypatch, 
     monkeypatch.setattr(remote_probe.os.path, "realpath", racing)
     with pytest.raises(ValueError, match="Not a session transcript"):
         remote_probe._host_tail(checked, None, 0, 100)
+
+
+def test_what_a_workers_agents_need_is_asked_for_at_once(worker, dashboard_site, monkeypatch):
+    port, remote = dashboard_site
+    store = read(worker.state)
+    session = {"value": CLAUDE_SID}
+    store["machines"]["Mac mini"]["agents"] = [
+        {
+            "workspace_id": "w1",
+            "pane_id": f"w1:p{n}",
+            "agent": "claude",
+            "agent_status": "blocked",
+            "agent_session": session,
+        }
+        for n in (1, 2)
+    ]
+    worker.state.write_text(json.dumps(store))
+    views = ["workspace=mini%2Fw1", f"key={quote(remote['key'], safe='')}"]
+    expected = [request(port, f"/api/workspace-agents?{view}") for view in views]
+    assert all(status == 200 and len(value["agents"]) == 2 for status, value in expected)
+
+    def together(module, name, barrier):
+        call = getattr(module, name)
+
+        def wait(*args):
+            barrier.wait()  # Broken, and so raising, unless the others are asked meanwhile.
+            return call(*args)
+
+        monkeypatch.setattr(module, name, wait)
+
+    first, second = (threading.Barrier(n, timeout=10) for n in (3, 4))
+    together(wv, "listed_spaces", first)
+    together(agent_messages, "listed_agents", first)
+    together(wv, "list_remote_sessions", first)
+    together(agent_messages, "worker_settings", second)
+    together(agent_messages, "live_interaction", second)
+    for view, answer in zip(views, expected, strict=True):
+        with wv._lock:  # As long after the last look as their caches last.
+            wv._sessions.clear()
+            for key, (_, *rest) in list(wv._checkouts.items()):
+                wv._checkouts[key] = (-1e9, *rest)
+        assert request(port, f"/api/workspace-agents?{view}") == answer
+
+
+def test_requests_share_a_listing_being_read(worker, monkeypatch):
+    started, go, calls = threading.Event(), threading.Event(), []
+
+    def answer(*args, **kwargs):
+        calls.append(args)
+        started.set()
+        assert go.wait(10)
+        raise remote_probe.Unreachable("Mac mini could not be reached")
+
+    monkeypatch.setattr(wv, "probe", answer)
+    wv._sessions.clear()
+    asked = [wv.ahead(wv.remote_sessions, worker.home, worker.machine, "/src/x")]
+    assert started.wait(10)
+    asked.append(wv.ahead(wv.remote_sessions, worker.home, worker.machine, "/src/x"))
+    time.sleep(0.2)
+    go.set()
+    for result in asked:
+        with pytest.raises(remote_probe.Unreachable):
+            result()
+    assert len(calls) == 1 and not wv._flights
+
+
+def test_a_listing_begun_before_sessions_moved_is_neither_joined_nor_kept(worker, monkeypatch):
+    """As when a resume follows an account change while a viewer is reading the listing."""
+    started, go = threading.Event(), threading.Event()
+    fresh, path = wv.probe, str(worker.checkout)
+
+    def answer(*args, **kwargs):
+        listed = fresh(*args, **kwargs)
+        if not started.is_set():
+            started.set()
+            assert go.wait(10)
+            return [{**row, "account": "before"} for row in listed]
+        return [{**row, "account": "after"} for row in listed]
+
+    monkeypatch.setattr(wv, "probe", answer)
+    wv._sessions.clear()
+
+    def accounts(listed):
+        return {row["claude_account"] for row in listed}
+
+    early = wv.ahead(wv.remote_sessions, worker.home, worker.machine, path)
+    assert started.wait(10)
+    wv.forget_remote_sessions(worker.machine)
+    joined = wv.ahead(wv.remote_sessions, worker.home, worker.machine, path)
+    assert accounts(joined()) == {"after"}
+    go.set()
+    assert accounts(early()) == {"before"}
+    assert accounts(wv.remote_sessions(worker.home, worker.machine, path)) == {"after"}
 
 
 def test_a_workers_sessions_and_forks_are_asked_for_at_once(monkeypatch):
