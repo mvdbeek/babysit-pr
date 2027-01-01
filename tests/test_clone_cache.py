@@ -148,7 +148,8 @@ def test_a_branch_that_names_another_is_always_asked_of_git(clone):
     assert clones.worktrees(clone, wanted) == pw.clone_worktrees(clone, wanted) != first
 
 
-def test_one_damaged_clone_does_not_stop_the_scan(clone, tmp_path):
+def test_one_damaged_clone_does_not_stop_the_scan(clone, tmp_path, monkeypatch):
+    monkeypatch.setattr(pw, "herdr", lambda *args: {"workspaces": []})
     other = clone.parent / "other"
     shutil.copytree(clone, other)
     shutil.rmtree(other / ".git" / "worktrees")
