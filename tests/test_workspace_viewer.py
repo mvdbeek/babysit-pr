@@ -688,8 +688,17 @@ def test_forks_are_listed_again_in_the_background_and_at_once_for_a_new_one(
     while len(wv._forks[key][1]) < 3 and time.monotonic() < deadline:
         time.sleep(0.01)
     assert ids() == {"agent-a0", "agent-b0", "agent-c0"} and len(listings) == 3
+    # One growing since is listed as it is now.
+    with (folder.parent / "-elsewhere" / PARENT / "subagents" / "agent-c0.jsonl").open("a") as file:
+        file.write("{}\n")
+        size = file.tell()
+    assert next(r["size"] for r in wv.viewed(checkout) if r["id"] == "agent-c0") == size
+    # One whose file is gone is read from the store, without looking for it every time.
+    wv.transcript(checkout, "agent-a0")
     first.unlink()
-    assert ids() == {"agent-b0", "agent-c0"}
+    for _ in range(3):
+        assert wv.transcript(checkout, "agent-a0")["session"]["archived"]
+    assert ids() == {"agent-a0", "agent-b0", "agent-c0"} and len(listings) == 3
 
 
 def test_a_running_agents_session_is_read_wherever_it_was_recorded(stores, tmp_path):

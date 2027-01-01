@@ -19,6 +19,7 @@ the background, so one never opened here is kept as well.
 
 import atexit
 import concurrent.futures
+import contextlib
 import functools
 import json
 import lzma
@@ -967,19 +968,31 @@ def recent_forks(root, session=None):
 
     Listing them looks at every subagent transcript of this machine. Older than
     SESSION_TTL, they are listed again for the next request while this one goes on.
-    A ``session`` named like a fork that is not among them is looked for at once.
+    A ``session`` named like a fork that neither they nor the store have is looked for
+    at once, not by a listing under way, which may have begun before it was there.
     """
     key = ("", str(root))
     with _lock:
         cached = _forks.get(key)
+        listing = ("forks", *key) in _flights
     age = time.monotonic() - cached[0] if cached else FORKS_KEPT
-    unknown = session and remote_probe.SUBAGENT.fullmatch(session)
-    if cached and age < FORKS_KEPT:
-        if not unknown or any(row["id"] == session for row in cached[1]):
-            if age >= SESSION_TTL:
-                ahead(shared, ("forks", *key), lambda: list_forks(root))
-            return [row for row in cached[1] if row["_file"].exists()]
-    return shared(("forks", *key), lambda: list_forks(root))
+    if cached is None or age >= FORKS_KEPT:
+        return shared(("forks", *key), lambda: list_forks(root))
+    if (
+        session
+        and remote_probe.SUBAGENT.fullmatch(session)
+        and all(row["id"] != session for row in cached[1])
+        and not store().recorded("", str(root), 1, session=session)
+    ):
+        return list_forks(root)
+    if age >= SESSION_TTL and not listing:
+        ahead(shared, ("forks", *key), lambda: list_forks(root))
+    found = []
+    for row in cached[1]:
+        with contextlib.suppress(OSError):  # Gone since: the store has it.
+            info = row["_file"].stat()
+            found.append({**row, "updated": info.st_mtime, "size": info.st_size})
+    return found
 
 
 def list_forks(root):
