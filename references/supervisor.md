@@ -1268,6 +1268,12 @@ credentials, under `sh -c`, so the worker's login shell need not be POSIX: it
 sees only octal escapes that `sh` decodes, and no controller stdin.
 A timeout kills only the local ssh client; the remote process may keep running,
 so long-running remote work needs its own lifeline.
+The dashboard also sends herdr commands that only read (lists, panes and their screens)
+over that master connection, as a plain `herdr` on the worker, instead of `herdr
+--machine`, which connects anew for each. That needs `herdr machine list` to name the
+same ssh target with the `default` session. When it does not, when all four channels are
+busy, when the command has less than 15 s in all, or for a minute after the connection
+failed or took over 5 s, `herdr --machine` is used. Commands that act, such as typing in a pane, always use it.
 
 With a registry, the dashboard's launch dialogs (Handle, Create, New task, batch
 review) offer a Machine select, and the Workspaces heading shows each machine's

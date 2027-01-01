@@ -100,13 +100,9 @@ def screen(workspace_id, pane=None, machine=None):
     elif not any(p["pane"] == pane for p in listed):
         raise ValueError("That pane is no longer in this workspace; refresh")
     # Read as it is: ``run`` would strip the indentation of the screen's first line.
-    # herdr reaches a worker itself, so it always runs here.
-    result = machines.run(
-        None,
-        None,
-        machines.herdr_argv(
-            machine, "pane", "read", pane, "--source", "visible", "--format", "ansi"
-        ),
+    result = machines.herdr(
+        machine,
+        *("pane", "read", pane, "--source", "visible", "--format", "ansi"),
         text=True,
         timeout=SCREEN_TIMEOUT,
     )

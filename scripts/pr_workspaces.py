@@ -179,9 +179,18 @@ def run(*args, cwd=None, timeout=30, pass_fds=(), env=None, machine=None, home=N
     return result.stdout.strip()
 
 
+def herdr_text(*args, machine: machines.Machine | None = None, timeout=30):
+    """What a herdr command prints, here or for a worker; ValueError when it fails."""
+    if machine is None:
+        return run(*machines.herdr_argv(None, *args), timeout=timeout)
+    result = machines.herdr(machine, *args, text=True, timeout=timeout)
+    if result.returncode:
+        raise ValueError((result.stderr or result.stdout or "Command failed")[-4000:].strip())
+    return result.stdout.strip()
+
+
 def herdr(*args, machine: machines.Machine | None = None, timeout=30):
-    # herdr reaches a worker's server itself, so the command always runs here.
-    output = run(*machines.herdr_argv(machine, *args), timeout=timeout)
+    output = herdr_text(*args, machine=machine, timeout=timeout)
     if not output:
         return None  # ``send-keys`` and ``send-text`` print nothing when they succeed.
     value = json.loads(output)

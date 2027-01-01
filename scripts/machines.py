@@ -7,6 +7,7 @@ never resolved or expanded on this machine. Pass ones that may start with ``~``
 (``python``, ``src``, ``babysit_root``) as argv elements through ``remote_path``.
 """
 
+import contextlib
 import functools
 import hashlib
 import ipaddress
@@ -576,6 +577,113 @@ def run(home, m: Machine | None, argv, *, timeout, input=None, env=None, cwd=Non
         )
     finally:
         channel.release()
+
+
+# herdr commands that change nothing, so one that failed on the way may be asked again.
+HERDR_READS = {
+    ("workspace", "list"),
+    ("agent", "list"),
+    ("agent", "get"),
+    ("agent", "read"),
+    ("pane", "list"),
+    ("pane", "get"),
+    ("pane", "read"),
+    ("pane", "process-info"),
+}
+# Seconds a worker's herdr is asked through a connection of its own after the kept one
+# failed, and how long herdr's own list of machines is taken as unchanged.
+KEPT_RETRY = 60
+# A read gets this long over the kept connection, and one with less time than
+# KEPT_MIN_TIMEOUT in all does without: what it waited would be missing for the other way.
+KEPT_TIMEOUT = 5
+KEPT_MIN_TIMEOUT = 15
+SAVED_TTL = 300
+
+
+class _Kept:
+    """Whether this process asks workers' herdrs over the kept ssh connections."""
+
+    home: Path | None = None
+    avoid: dict[str, float] = {}  # ssh target -> when it may be tried again
+    saved: tuple[float, set[tuple[str, str]]] = (float("-inf"), set())
+
+
+def keep_connections(home) -> None:
+    """Ask workers' herdrs over the ssh connections kept under ``home``, where possible."""
+    _Kept.home = Path(home) if home is not None else None
+    _Kept.avoid, _Kept.saved = {}, (float("-inf"), set())
+
+
+def _plain_herdr(m: Machine) -> bool:
+    """Whether herdr's own entry for ``m`` is the server a plain ``herdr`` there reaches:
+    the same ssh target, and the default session."""
+    read, known = _Kept.saved
+    if time.monotonic() - read >= SAVED_TTL:
+        known = set()
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            listed = owned_process.run(
+                ["herdr", "machine", "list"], text=True, timeout=5, stdin=subprocess.DEVNULL
+            )
+            for line in listed.stdout.splitlines() if not listed.returncode else ():
+                fields = line.split("\t")
+                if len(fields) == 5 and fields[3:] == ["default", "enabled"]:
+                    known.add((fields[1], fields[2]))
+        _Kept.saved = (time.monotonic(), known)
+    return (m.label, m.ssh) in known
+
+
+def _herdr_over_kept(m: Machine, args, timeout, kwargs):
+    """A herdr read on ``m`` over the kept connection; None to ask in the usual way.
+
+    It never waits for a channel, nor for long: a connection that the network dropped can
+    hang, while a new one would be answered, or soon be known to fail.
+    """
+    home = _Kept.home
+    if (
+        home is None
+        or timeout < KEPT_MIN_TIMEOUT
+        or tuple(args[:2]) not in HERDR_READS
+        or terminals() != "herdr"
+        or time.monotonic() < _Kept.avoid.get(m.ssh, 0)
+        or not _plain_herdr(m)
+    ):
+        return None
+    channel = _channel(m)
+    if not channel.acquire(blocking=False):
+        return None
+    try:
+        found = owned_process.run(
+            remote_argv(home, m, ["herdr", *args]),
+            timeout=KEPT_TIMEOUT,
+            stdin=subprocess.DEVNULL,
+            **kwargs,
+        )
+        if not found.returncode:
+            return found
+        # 255: ssh could not reach it. 126 and 127: no herdr on that shell's PATH. Any
+        # other is most likely herdr's own answer, which it then gives the other way too.
+        if found.returncode not in (126, 127, 255):
+            return None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    finally:
+        channel.release()
+    _Kept.avoid[m.ssh] = time.monotonic() + KEPT_RETRY
+    return None
+
+
+def herdr(m: Machine | None, *args, timeout, **kwargs):
+    """owned_process.run of one herdr command, on this machine or for ``m``.
+
+    herdr reaches a worker's server itself, over an ssh connection it makes for each
+    command. One that only reads goes over the connection this process keeps instead,
+    when it may (``keep_connections``) and that works, which spares making one.
+    """
+    started = time.monotonic()
+    if m is not None and (found := _herdr_over_kept(m, args, timeout, kwargs)) is not None:
+        return found
+    remaining = timeout - (time.monotonic() - started)
+    return owned_process.run(herdr_argv(m, *args), timeout=remaining, **kwargs)
 
 
 def clone_lock(home, m: Machine, clone: str) -> Path:
