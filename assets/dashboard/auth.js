@@ -131,10 +131,49 @@
     else signIn();
   });
 
-  // Every script's fetches pass through here: a 401 from the API means signed out.
+  // The last answer of each polled address, newest used last. The server then sends only
+  // what changed since (scripts/poll_delta.py), which matters on a slow connection.
+  const KEPT = 40;
+  const answers = new Map();
+  function rebuild(old, operations) {
+    const pieces = old.split(", ");
+    const found = [];
+    for (const operation of operations) {
+      if (typeof operation === "string") found.push(operation);
+      else
+        for (let index = operation[0]; index < operation[0] + operation[1]; index++)
+          found.push(pieces[index]);
+    }
+    return found.join(", ");
+  }
   const original = window.fetch.bind(window);
+  async function polled(input, init = {}) {
+    const api = typeof input === "string" && input.startsWith("/api/");
+    if (!api || (init.method ?? "GET") !== "GET") return original(input, init);
+    const held = answers.get(input);
+    const headers = new Headers(init.headers);
+    headers.set("X-Babysit-Base", held?.version ?? "none");
+    const response = await original(input, { ...init, headers });
+    const version = response.headers.get("X-Babysit-Version");
+    if (!response.ok || !version) return response;
+    let text = await response.text();
+    const base = response.headers.get("X-Babysit-Delta");
+    if (base) {
+      text = base === held?.version ? rebuild(held.text, JSON.parse(text)) : "";
+      if (text.length !== Number(response.headers.get("X-Babysit-Length"))) {
+        answers.delete(input);
+        return original(input, init); // Never shown half rebuilt: asked for whole.
+      }
+    }
+    answers.delete(input);
+    answers.set(input, { version, text });
+    if (answers.size > KEPT) answers.delete(answers.keys().next().value);
+    return new Response(text, { status: response.status, headers: response.headers });
+  }
+
+  // Every script's fetches pass through here: a 401 from the API means signed out.
   window.fetch = async (...args) => {
-    const response = await original(...args);
+    const response = await polled(...args);
     if (response.status === 401) {
       const path = new URL(response.url, location.href).pathname;
       if (path.startsWith("/api/") && banner.hidden) {

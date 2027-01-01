@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
+import poll_delta
 import pytest
 from playwright.sync_api import Page, expect
 from test_dashboard_browser import dashboard_site as dashboard_site  # noqa: F401 - fixture
@@ -404,3 +405,37 @@ def test_extension_forgets_drafts_whose_composer_never_loaded(page: Page) -> Non
     assert first["open-undated"] == drafts["open-undated"]
     # Ten minutes later, only drafts with an open composer remain.
     assert sorted(later) == ["open", "open-undated"]
+
+
+def test_polls_are_rebuilt_from_what_changed(page: Page, dashboard_site) -> None:
+    url, _ = dashboard_site
+    pause_clock(page)
+    page.goto(url + "/#watcher")
+    expect(page.locator("#list .watch").first).to_be_visible()
+    padding = [f"row {n}, {{}}" for n in range(400)]
+    state = {"broken": False, "time": 1}
+    sent = []
+
+    def answer(route):
+        text = json.dumps({"time": state["time"], "padding": padding})
+        base = route.request.headers.get("x-babysit-base")
+        sent.append(base)
+        headers = {"Content-Type": "application/json"}
+        if base:
+            headers |= {"X-Babysit-Version": f"v{state['time']}"}
+            headers |= {"X-Babysit-Length": str(len(text) + state["broken"])}
+        if base and base != "none":
+            headers["X-Babysit-Delta"] = base
+            text = json.dumps(poll_delta.delta(json.dumps({"time": 1, "padding": padding}), text))
+        route.fulfill(body=text, headers=headers)
+
+    page.route("**/api/probe", answer)
+    ask = "async () => (await fetch('/api/probe')).json()"
+    assert page.evaluate(ask) == {"time": 1, "padding": padding}
+    state["time"] = 2
+    assert page.evaluate(ask) == {"time": 2, "padding": padding}
+    assert sent == ["none", "v1"]
+    # An answer that does not add up is asked for whole.
+    state.update(broken=True, time=3)
+    assert page.evaluate(ask) == {"time": 3, "padding": padding}
+    assert sent == ["none", "v1", "v2", None]
