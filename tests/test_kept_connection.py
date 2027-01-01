@@ -73,12 +73,26 @@ def test_an_unreachable_kept_connection_is_replaced_and_left_alone_for_a_while(m
     assert spaces(mini) == ["one"] and mini.routes()[0] == 2
 
 
-def test_a_hanging_kept_connection_leaves_time_for_another(mini, monkeypatch):
+def test_a_hanging_kept_connection_is_soon_given_up(mini, monkeypatch):
+    monkeypatch.setattr(machines, "KEPT_TIMEOUT", 1)
     monkeypatch.setattr(machines, "remote_argv", lambda *args: ["sleep", "60"])
     started = time.monotonic()
-    assert spaces(mini, timeout=6) == ["one"]
-    assert 3 <= time.monotonic() - started < 6
+    assert spaces(mini) == ["one"] == spaces(mini)
+    assert 1 <= time.monotonic() - started < 2  # Waited for once, not by the next read.
+    assert mini.routes() == (0, [["workspace", "list"]] * 2)
+
+
+def test_a_read_with_little_time_has_all_of_it_for_a_new_connection(mini, monkeypatch):
+    given = []
+    run = machines.owned_process.run
+    monkeypatch.setattr(
+        machines.owned_process,
+        "run",
+        lambda argv, **kwargs: given.append(kwargs["timeout"]) or run(argv, **kwargs),
+    )
+    assert spaces(mini, timeout=5) == ["one"]
     assert mini.routes() == (0, [["workspace", "list"]])
+    assert len(given) == 1 and given[0] > 4.9
 
 
 def test_a_worker_without_herdr_on_that_path_is_still_read(mini, monkeypatch):
@@ -112,11 +126,14 @@ def test_a_read_never_waits_for_a_busy_connection(mini):
     assert spaces(mini) == ["one"] and mini.routes()[0] == 1
 
 
-def test_a_failure_herdr_itself_reports_is_the_answer(mini, monkeypatch):
+def test_a_failure_herdr_itself_reports_is_asked_about_the_other_way_too(mini, monkeypatch):
     monkeypatch.setenv("FAKE_HERDR_DOWN", "Mac mini")
     with pytest.raises(ValueError, match="cannot reach"):
         spaces(mini)
-    assert mini.routes() == (1, [])
+    assert mini.routes() == (1, [["workspace", "list"]])
+    monkeypatch.delenv("FAKE_HERDR_DOWN")
+    # The connection itself worked, so it is used again at once.
+    assert spaces(mini) == ["one"] and mini.routes()[0] == 2
 
 
 def test_only_a_process_that_asked_for_it_uses_it(mini):
@@ -127,5 +144,7 @@ def test_only_a_process_that_asked_for_it_uses_it(mini):
 def test_a_read_that_runs_out_of_time_says_so(mini, monkeypatch):
     monkeypatch.setattr(machines, "remote_argv", lambda *args: ["sleep", "60"])
     monkeypatch.setattr(machines, "herdr_argv", lambda *args: ["sleep", "60"])
+    monkeypatch.setattr(machines, "KEPT_TIMEOUT", 0.5)
+    monkeypatch.setattr(machines, "KEPT_MIN_TIMEOUT", 1)
     with pytest.raises(subprocess.TimeoutExpired):
         machines.herdr(mini.machine, "workspace", "list", timeout=1)

@@ -593,6 +593,10 @@ HERDR_READS = {
 # Seconds a worker's herdr is asked through a connection of its own after the kept one
 # failed, and how long herdr's own list of machines is taken as unchanged.
 KEPT_RETRY = 60
+# A read gets this long over the kept connection, and one with less time than
+# KEPT_MIN_TIMEOUT in all does without: what it waited would be missing for the other way.
+KEPT_TIMEOUT = 5
+KEPT_MIN_TIMEOUT = 15
 SAVED_TTL = 300
 
 
@@ -631,12 +635,13 @@ def _plain_herdr(m: Machine) -> bool:
 def _herdr_over_kept(m: Machine, args, timeout, kwargs):
     """A herdr read on ``m`` over the kept connection; None to ask in the usual way.
 
-    It never waits for a channel, and gets half the time: a connection that the network
-    dropped can hang for long, while a new one would be answered.
+    It never waits for a channel, nor for long: a connection that the network dropped can
+    hang, while a new one would be answered, or soon be known to fail.
     """
     home = _Kept.home
     if (
         home is None
+        or timeout < KEPT_MIN_TIMEOUT
         or tuple(args[:2]) not in HERDR_READS
         or terminals() != "herdr"
         or time.monotonic() < _Kept.avoid.get(m.ssh, 0)
@@ -649,13 +654,16 @@ def _herdr_over_kept(m: Machine, args, timeout, kwargs):
     try:
         found = owned_process.run(
             remote_argv(home, m, ["herdr", *args]),
-            timeout=timeout / 2,
+            timeout=KEPT_TIMEOUT,
             stdin=subprocess.DEVNULL,
             **kwargs,
         )
-        # 255: ssh could not reach it. 126 and 127: no herdr on that shell's PATH.
-        if found.returncode not in (126, 127, 255):
+        if not found.returncode:
             return found
+        # 255: ssh could not reach it. 126 and 127: no herdr on that shell's PATH. Any
+        # other is most likely herdr's own answer, which it then gives the other way too.
+        if found.returncode not in (126, 127, 255):
+            return None
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
     finally:
