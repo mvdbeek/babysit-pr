@@ -441,6 +441,52 @@ def test_own_actions_and_progress_are_quiet_but_outcomes_notify(page, inbox):
     count(page, 1)
 
 
+def test_comments_left_out_of_an_ended_watch_are_not_a_change(page, inbox):
+    url, packets = inbox
+    job = packets["status"]["jobs"][0]
+    comment = {"kind": "review", "id": "9", "author": "ada", "body": "Please fix"}
+    job.update(feedback=[comment], pending_reviews=1)
+    page.goto(url + "/#watcher")
+    count(page, 0)
+    job.update(feedback=[], feedback_omitted=True, updated_at=job["updated_at"] + 1)
+    refresh(page)
+    count(page, 0)
+    # Watched again with the same comment: still nothing new. Another one is.
+    job.update(feedback=[comment], feedback_omitted=False, updated_at=job["updated_at"] + 1)
+    refresh(page)
+    count(page, 0)
+    job.update(feedback=[comment, {**comment, "id": "10"}], updated_at=job["updated_at"] + 1)
+    refresh(page)
+    count(page, 1)
+
+
+def test_a_watch_first_seen_ended_notifies_only_of_later_comments(page, inbox):
+    url, packets = inbox
+    job = packets["status"]["jobs"][0]
+    comment = {"kind": "review", "id": "9", "author": "ada", "body": "Please fix"}
+    job.update(feedback=[], feedback_omitted=True)
+    page.goto(url + "/#watcher")
+    count(page, 0)
+    job.update(feedback=[comment], feedback_omitted=False, updated_at=job["updated_at"] + 1)
+    refresh(page)
+    count(page, 0)
+    job.update(feedback=[comment, {**comment, "id": "10"}], updated_at=job["updated_at"] + 1)
+    refresh(page)
+    count(page, 1)
+
+
+def test_the_lists_not_shown_wait_for_the_first_status(page, inbox):
+    url, _ = inbox
+    asked, held = [], []
+    page.on("request", lambda r: asked.append(r.url.rsplit("/", 1)[1]))
+    page.route("**/api/status", lambda route: held.append(route))
+    page.goto(url + "/#watcher")
+    page.wait_for_timeout(300)
+    assert held and not {"prs", "issues"} & set(asked)
+    held[0].fallback()
+    expect(page.locator("#issue-count")).to_have_text("2 / 2")
+
+
 def test_repair_completed_between_browser_polls_notifies(page, inbox):
     url, packets = inbox
     page.goto(url + "/#watcher")

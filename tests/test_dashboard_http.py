@@ -328,6 +328,18 @@ def test_a_grant_to_an_agent_on_this_mac_restarts_it_with_the_credential(
     assert "API" in notice and "/fixture/credential for up to 15 minute" in notice
 
 
+@pytest.mark.skipif(dashboard.zstd is None, reason="Python has no zstd before 3.14")
+def test_answers_are_sent_as_zstd_to_a_browser_that_names_it(serve, overview):
+    server = serve(overview=overview)
+    _, _, plain = get(server, "/api/prs", {"Accept-Encoding": "identity"})
+    code, headers, body = get(server, "/api/prs", {"Accept-Encoding": "gzip, br, zstd"})
+    assert code == 200 and headers["Content-Encoding"] == "zstd"
+    assert dashboard.zstd.decompress(body) == plain and "Accept-Encoding" in headers["Vary"]
+    for other in ("gzip, zstd;q=0", "gzip", "*"):
+        headers = get(server, "/api/prs", {"Accept-Encoding": other})[1]
+        assert headers["Content-Encoding"] == "gzip"
+
+
 def test_api_json_is_gzipped_only_when_accepted_and_never_cached(serve, overview):
     server = serve(overview=overview)
     status, plain_headers, plain = get(server, "/api/prs")

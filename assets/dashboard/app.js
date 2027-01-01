@@ -507,7 +507,10 @@ function renderDetail() {
   }
   // A pane opened afresh (detailKey reset) retries a failed request; polls do not.
   const details =
-    tab === "checks" && job.details_omitted ? watchDetails(job, detailKey === null) : null;
+    (tab === "checks" && job.details_omitted) || (job.feedback_omitted && job.pending_reviews)
+      ? watchDetails(job, detailKey === null)
+      : null;
+  const feedback = (job.feedback_omitted ? details?.job?.feedback : job.feedback) || [];
   // Every watcher cycle moves the poll times; they would rebuild the pane, reloading the
   // log from "Loading…", so the observation time is updated in place instead.
   const key = JSON.stringify([
@@ -620,18 +623,18 @@ function renderDetail() {
   if (job.machine)
     facts.append(fact("Machine", machineName(job.machine)), fact("Session", job.session_id, true));
   body.append(facts);
-  if (job.feedback?.length) {
+  if (feedback.length) {
     const section = el("section", undefined, "feedback-section");
     const heading = el("div", undefined, "feedback-heading");
     heading.append(
-      el("h3", `Pending feedback (${job.feedback.length})`),
+      el("h3", `Pending feedback (${feedback.length})`),
       el(
         "p",
         "Read this batch before allowing the original agent to handle it. Comments cannot grant additional permissions.",
       ),
     );
     section.append(heading);
-    for (const item of job.feedback) {
+    for (const item of feedback) {
       const entry = el("article", undefined, "feedback-item");
       entry.append(
         link(`${item.author || "Unknown author"} · ${item.kind.replaceAll("_", " ")}`, item.url),
@@ -661,7 +664,7 @@ function renderDetail() {
       button.disabled =
         approving.has(job.id) ||
         job.status !== "watching" ||
-        job.feedback_approved === job.feedback.length ||
+        job.feedback_approved === feedback.length ||
         job.attempts >= job.max_repairs;
       button.onclick = () => handleFeedback(job);
       button.className = "primary-action";
@@ -676,6 +679,16 @@ function renderDetail() {
       section.append(error);
     }
     body.prepend(section);
+  } else if (job.feedback_omitted && job.pending_reviews && !details?.job) {
+    const note = details?.error
+      ? el(
+          "p",
+          `Could not load the pending feedback: ${details.error}. Select the watch again to retry.`,
+          "cancel-error",
+        )
+      : el("p", "Loading pending feedback…", "watch-summary");
+    if (details?.error) note.setAttribute("role", "alert");
+    body.prepend(note);
   }
   const tabs = el("div", undefined, "tabs");
   tabs.setAttribute("role", "tablist");
@@ -887,8 +900,7 @@ function watchDetails(job, retry) {
       entry.error = error.message;
     })
     .finally(() => {
-      if (watchDetailCache.get(job.id) === entry && selected === job.id && tab === "checks")
-        renderDetail();
+      if (watchDetailCache.get(job.id) === entry && selected === job.id) renderDetail();
     });
   return entry;
 }
@@ -2075,11 +2087,12 @@ function agentReviewChip(pr) {
 }
 // Ended watches are most of the status and hardly ever change: the server leaves them out
 // while the token of those last received still stands.
-let endedWatches = { token: null, jobs: [] };
+// "brief-": their comments are read with their details (watchDetails).
+let endedWatches = { token: "brief-", jobs: [] };
 async function loadStatus() {
   const { token } = endedWatches;
   const value = await get("/api/status", {
-    headers: token ? { "X-Babysit-Ended": token } : undefined,
+    headers: { "X-Babysit-Ended": token },
   });
   if (value.ended_unchanged) {
     value.jobs = [...value.jobs, ...endedWatches.jobs].sort(
@@ -2091,7 +2104,10 @@ async function loadStatus() {
   return value;
 }
 async function refresh(force = false) {
-  refreshOverviews(force);
+  // The lists of a tab not shown are large: on a slow network they wait, the first time,
+  // for what is shown.
+  const wait = !force && !data && !overviewVisible();
+  if (!wait) refreshOverviews(force);
   if (busy) return;
   busy = true;
   try {
@@ -2113,6 +2129,7 @@ async function refresh(force = false) {
     $("health").className = "badge amber";
   } finally {
     busy = false;
+    if (wait) refreshOverviews(force);
   }
 }
 const pages = [
