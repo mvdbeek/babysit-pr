@@ -427,7 +427,8 @@ def test_scan_starts_no_git_for_untracked_clones_or_removed_checkouts(clones, gi
         jobs[:] = [{"id": "d", "repo": "base/repo", "cwd": str(unwanted[0]), "status": status}]
         git_calls.clear()
         assert str(unwanted[0]) in {item["path"] for item in manager.scan()["checkouts"]}
-        assert {call[2] for call in git_calls} == {str(wanted), str(unwanted[0])}
+        # The tracked clone has not changed since the first scan, so it starts no git.
+        assert {call[2] for call in git_calls} == {str(unwanted[0])}
 
 
 def test_scan_leaves_remotes_its_own_config_reading_misses_to_git(clones, git_calls, tmp_path):

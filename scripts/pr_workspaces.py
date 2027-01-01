@@ -19,6 +19,7 @@ import re
 import selectors
 import shlex
 import sqlite3
+import stat
 import subprocess
 import sys
 import threading
@@ -77,6 +78,8 @@ def collie_url(machine, workspace_id):
 # The portable wt/wti/wtpr implementation shipped next to this module.
 WORKTREE_HELPER = str(Path(__file__).resolve().with_name("wt.py"))
 POLL_SECONDS = 15
+# How long a clone that looks unchanged is taken as such before Git is asked again.
+CLONE_RECHECK = 300
 # Sentry data is attacker-writable: Handle agents get read-only Sentry tools only.
 DENIED_SENTRY_TOOLS = ("mcp__sentry__execute_sentry_tool", "mcp__sentry__search_sentry_tools")
 SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+")
@@ -309,6 +312,96 @@ def checkout(path):
 def clone_worktrees(root, wanted=None):
     """The clone at ``root`` and its attached worktrees; see ``remote_probe.clone_worktrees``."""
     return remote_probe.clone_worktrees(git, root, wanted)
+
+
+def file_mark(path):
+    """What changes whenever the file at ``path`` does; None without one."""
+    try:
+        found = os.stat(path)
+    except OSError:
+        return None
+    return found.st_ino, found.st_size, found.st_mtime_ns, found.st_ctime_ns
+
+
+def small_file(path):
+    """The text of a small regular file in a Git directory, which an agent may have
+    written: never a link, nor a pipe that would be waited on. OSError otherwise."""
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError(f"{path} is not a file")
+        return os.read(descriptor, 4096).decode(errors="replace").strip()
+    finally:
+        os.close(descriptor)
+
+
+def clone_mark(root):
+    """What ``clone_worktrees`` reads of the clone at ``root``, as marks of the files that
+    hold it: its config, and where each of its checkouts is and what it has checked out.
+
+    Equal marks mean an equal answer, without starting Git. None when that cannot be
+    told: a ``.git`` that is no directory, or references kept in another format.
+    """
+    git_dir = Path(root) / ".git"
+    try:
+        if not stat.S_ISDIR(os.lstat(git_dir).st_mode) or os.path.lexists(git_dir / "reftable"):
+            return None
+
+        def head(directory):
+            text = small_file(directory / "HEAD")
+            ref = text.removeprefix("ref: ")
+            if ref == text:
+                return text, None
+            if not ref.startswith("refs/") or ".." in ref:
+                raise OSError("Unexpected HEAD")
+            return text, file_mark(git_dir / ref)
+
+        marks: list = [
+            *(file_mark(git_dir / name) for name in ("config", "config.worktree", "packed-refs")),
+            head(git_dir),
+        ]
+        if os.path.isdir(git_dir / "worktrees"):
+            for entry in sorted(os.scandir(git_dir / "worktrees"), key=lambda found: found.name):
+                # Git calls one whose checkout is gone prunable, unless it is locked.
+                place = small_file(Path(entry.path, "gitdir"))
+                marks.append(
+                    (
+                        entry.name,
+                        place,
+                        os.path.lexists(git_dir / "worktrees" / entry.name / place),
+                        os.path.lexists(Path(entry.path, "locked")),
+                        head(Path(entry.path)),
+                    )
+                )
+    except OSError:
+        return None
+    return marks
+
+
+class Clones:
+    """``clone_worktrees`` of each clone, asked of Git again only once the clone changed.
+
+    A scan every few seconds started three Git processes for each of dozens of clones,
+    nearly always to learn nothing new. What the marks do not cover, such as a file the
+    config includes, is noticed within CLONE_RECHECK seconds.
+    """
+
+    def __init__(self):
+        self.known: dict[Path, tuple[float, list, tuple]] = {}
+
+    def worktrees(self, root, wanted):
+        mark = clone_mark(root)  # Before Git reads: a change meanwhile is read again.
+        now = time.monotonic()
+        known = self.known.get(root)
+        if known and mark is not None and known[1] == mark and now - known[0] < CLONE_RECHECK:
+            main, items = known[2]
+            return (main, items) if wanted.intersection(main["remotes"]) else None
+        found = clone_worktrees(root, wanted)
+        if found and mark is not None:
+            self.known[root] = (now, mark, found)
+        else:
+            self.known.pop(root, None)
+        return found
 
 
 def workspaces_by_path(inventory):
@@ -886,6 +979,7 @@ class Workspaces:
             "synced_at": None,
         }
         self.next_poll = 0.0
+        self.clones = Clones()
         self.refreshing = False
         # The last scan of the source directory's clones, for lists that need not wait.
         self.found_clones: list[tuple] | None = None
@@ -1091,9 +1185,9 @@ class Workspaces:
                 or not (remotes := file_remotes(root / ".git"))
                 or wanted.intersection(remotes.values())
             }
-            # Git spawns dominate; several clones resolve concurrently, merged in path order.
+            # Git spawns dominate, where a clone changed; several clones resolve concurrently, merged in path order.
             with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-                found = pool.map(lambda root: clone_worktrees(root, wanted), sorted(roots))
+                found = pool.map(lambda root: self.clones.worktrees(root, wanted), sorted(roots))
             for result in found:
                 if not result:
                     continue
