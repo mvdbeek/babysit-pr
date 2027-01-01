@@ -20,6 +20,7 @@ without a message, leaving the session waiting for the reader in Collie.
 import concurrent.futures
 import contextlib
 import fcntl
+import functools
 import hashlib
 import json
 import os
@@ -49,7 +50,7 @@ import skill_sync
 import workspace_agents
 import workspace_viewer
 import wt
-from pr_workspaces import PANE, herdr, run
+from pr_workspaces import PANE, herdr, herdr_text, run
 
 MAX_MESSAGE = 32000
 # The text is typed into a terminal: a carriage return would submit early, and other
@@ -547,14 +548,46 @@ def watch_until_done(result, home, marker, message):
     return {**result, "exit_watch": watch["id"]}
 
 
-def docker_status(workspace_id, live=_UNSET, machine=None, listed=None):
+# (machine, checkout) -> the (pane, program) of each agent last seen there, newest last.
+_seen_agents: dict[tuple[str, str], list[tuple[str, str]]] = {}
+SEEN_CHECKOUTS = 256
+_seen_lock = threading.Lock()
+
+
+def settings_ahead(machine, path):
+    """Ask now for the settings of the agents last seen in a worker's checkout, which are
+    usually still the ones there: (pane, program) -> a function that waits for them."""
+    with _seen_lock:
+        seen = list(_seen_agents.get((machine.id, path), ()))
+    return {
+        (pane, agent): workspace_viewer.ahead(
+            worker_settings, {"pane": pane, "agent": agent}, machine
+        )
+        for pane, agent in seen
+    }
+
+
+def note_agents(machine, path, running):
+    """Remember the agents in a worker's checkout for ``settings_ahead``."""
+    with _seen_lock:
+        _seen_agents.pop((machine.id, path), None)
+        # As many as are asked anything at once; any more wait their turn.
+        seen = [(a["pane"], a["agent"]) for a in running if a["agent"]][: machines.CHANNELS]
+        if seen:
+            _seen_agents[machine.id, path] = seen
+        while len(_seen_agents) > SEEN_CHECKOUTS:
+            _seen_agents.pop(next(iter(_seen_agents)))
+
+
+def docker_status(workspace_id, live=_UNSET, machine=None, listed=None, asked=None):
     """Report observed access; a failed probe must never look like disabled access.
 
     A worker's agents are not in Safehouse on this Mac: the composer's toggle does not
     apply to them. A Linux worker's babysit-bwrap launch reports its ``docker`` access
     (None where unknown) and ``docker_grant``, whether its menu may change it.
     Each agent's ``model`` and ``effort`` are reported too, "" where unknown, and a
-    Claude agent's ``claude_account``, None where unknown.
+    Claude agent's ``claude_account``, None where unknown. ``asked`` is what
+    ``settings_ahead`` answered, for a caller that asked before it had the agents.
     """
     result = agents(
         workspace_id, interactions=machine is None, live=live, machine=machine, listed=listed
@@ -563,7 +596,13 @@ def docker_status(workspace_id, live=_UNSET, machine=None, listed=None):
         # Each is a call to the worker or more, so they are made together, as many at once
         # as it is asked anything else.
         with concurrent.futures.ThreadPoolExecutor(machines.CHANNELS) as pool:
-            settings = [pool.submit(worker_settings, dict(target), machine) for target in result]
+            settings = [
+                pool.submit(
+                    (asked or {}).get((target["pane"], target["agent"]))
+                    or functools.partial(worker_settings, dict(target), machine)
+                )
+                for target in result
+            ]
             shown = [
                 pool.submit(shown_interaction, dict(target), machine)
                 if target["status"] == "blocked"
@@ -1805,8 +1844,9 @@ def live_interaction(target, machine=None):
     Only a complete, single-choice, single-question Claude dialog can be answered
     from the screen. Other dialogs remain visible without guessing their controls.
     """
-    screen = run(
-        *machines.herdr_argv(machine, "agent", "read", target["pane"], "--source", "visible")
+    read = ("agent", "read", target["pane"], "--source", "visible")
+    screen = (
+        herdr_text(*read, machine=machine) if machine else run(*machines.herdr_argv(None, *read))
     )
     result = {"screen": screen, "question": None, "choices": None, "idle": False}
     if target["agent"] != "claude" or not target.get("session"):

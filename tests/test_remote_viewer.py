@@ -1333,6 +1333,64 @@ def test_what_a_workers_agents_need_is_asked_for_at_once(worker, dashboard_site,
         assert request(port, f"/api/workspace-agents?{view}") == answer
 
 
+def test_agents_seen_before_are_asked_for_settings_with_the_lists(
+    worker, dashboard_site, monkeypatch
+):
+    port, _ = dashboard_site
+    agent_messages._seen_agents.clear()
+    url = "/api/workspace-agents?workspace=mini%2Fw1"
+
+    def running(*panes):
+        store = read(worker.state)
+        store["machines"]["Mac mini"]["agents"] = [
+            {"workspace_id": "w1", "pane_id": pane, "agent": "claude", "agent_status": "idle"}
+            for pane in panes
+        ]
+        worker.state.write_text(json.dumps(store))
+
+    def stale():
+        with wv._lock:
+            wv._sessions.clear()
+            for key, (_, *rest) in list(wv._checkouts.items()):
+                wv._checkouts[key] = (-1e9, *rest)
+
+    running("w1:p1", "w1:p2")
+    status, expected = request(port, url)
+    assert status == 200 and len(expected["agents"]) == 2
+    everything, asked = threading.Barrier(5, timeout=10), []
+
+    def together(name, call):
+        def wait(*args):
+            asked.append((name, args[0].get("pane") if name == "worker_settings" else None))
+            everything.wait()
+            return call(*args)
+
+        return wait
+
+    for module, name in (
+        (wv, "listed_spaces"),
+        (wv, "list_remote_sessions"),
+        (agent_messages, "listed_agents"),
+        (agent_messages, "worker_settings"),
+    ):
+        monkeypatch.setattr(module, name, together(name, getattr(module, name)))
+    stale()
+    assert request(port, url) == (200, expected)
+    assert len(asked) == 5  # Each once: no agent's settings are asked for again.
+    # Another agent took one's place: the answer is about those there now.
+    running("w1:p2", "w1:p3")
+    everything.reset()
+    monkeypatch.setattr(everything, "wait", lambda: None)
+    asked.clear()
+    stale()
+    status, value = request(port, url)
+    assert status == 200 and [a["pane"] for a in value["agents"]] == ["w1:p2", "w1:p3"]
+    assert [pane for name, pane in asked if pane].count("w1:p3") == 1
+    running()
+    stale()
+    assert request(port, url)[1]["agents"] == [] and not agent_messages._seen_agents
+
+
 def test_requests_share_a_listing_being_read(worker, monkeypatch):
     started, go, calls = threading.Event(), threading.Event(), []
 
