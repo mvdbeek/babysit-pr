@@ -40,6 +40,7 @@ import llm_usage
 import machines
 import mcp_apps
 import placement
+import poll_delta
 import service_control
 import sweep_settings
 import transcript_questions
@@ -665,6 +666,7 @@ class DashboardServer(ThreadingHTTPServer):
         # Set when the dashboard stops to be started again on the checkout's code.
         self.restart = False
         self.attachments = attachments or home / "attachments"
+        self.answers = poll_delta.Answers()
         self.triage = attention.Triage(home)
         self.attention = attention.Cached(self.attention_feed)
         self.overview = overview
@@ -884,7 +886,19 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
 
     def send_json(self, code, value):
-        self.send_body(code, json.dumps(value).encode(), "application/json; charset=utf-8")
+        text, headers = json.dumps(value), []
+        # A page that can rebuild an answer is sent what changed since the one it holds.
+        base = self.headers.get("X-Babysit-Base")
+        if base and code == 200 and self.command == "GET" and len(text) >= poll_delta.MIN_SIZE:
+            name, held = poll_delta.version(text), self.server.answers.get(self.path, base)
+            self.server.answers.keep(self.path, name, text)
+            headers = [("X-Babysit-Version", name), ("X-Babysit-Length", str(len(text)))]
+            if held is not None:
+                changes = json.dumps(poll_delta.delta(held, text))
+                if len(changes) < len(text):
+                    text = changes
+                    headers.append(("X-Babysit-Delta", base))
+        self.send_body(code, text.encode(), "application/json; charset=utf-8", headers=headers)
 
     def fail(self, code, message):
         """An error response, unless one already began (its client may be gone).

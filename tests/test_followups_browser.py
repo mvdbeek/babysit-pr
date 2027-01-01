@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
+import poll_delta
 import pytest
 from playwright.sync_api import Page, expect
 from test_dashboard_browser import dashboard_site as dashboard_site  # noqa: F401 - fixture
@@ -94,7 +95,9 @@ def test_ended_watches_stay_listed_while_polls_leave_them_out(page: Page, dashbo
     answers = []
 
     def status(route):
-        response = route.fetch()
+        # Whole, not as what changed (test_polls_are_rebuilt_from_what_changed).
+        headers = {k: v for k, v in route.request.headers.items() if k != "x-babysit-base"}
+        response = route.fetch(headers=headers)
         answers.append(response.json())
         route.fulfill(response=response)
 
@@ -404,3 +407,66 @@ def test_extension_forgets_drafts_whose_composer_never_loaded(page: Page) -> Non
     assert first["open-undated"] == drafts["open-undated"]
     # Ten minutes later, only drafts with an open composer remain.
     assert sorted(later) == ["open", "open-undated"]
+
+
+def test_polls_are_rebuilt_from_what_changed(page: Page, dashboard_site) -> None:
+    url, _ = dashboard_site
+    pause_clock(page)
+    page.goto(url + "/#watcher")
+    expect(page.locator("#list .watch").first).to_be_visible()
+    padding = [f"row {n}, {{}}" for n in range(400)]
+    state = {"broken": False, "time": 1}
+    sent = []
+
+    def answer(route):
+        text = json.dumps({"time": state["time"], "padding": padding})
+        base = route.request.headers.get("x-babysit-base")
+        sent.append(base)
+        headers = {"Content-Type": "application/json"}
+        if base:
+            headers |= {"X-Babysit-Version": f"v{state['time']}"}
+            headers |= {"X-Babysit-Length": str(len(text) + state["broken"])}
+        if base and base != "none":
+            headers["X-Babysit-Delta"] = base
+            text = json.dumps(poll_delta.delta(json.dumps({"time": 1, "padding": padding}), text))
+        route.fulfill(body=text, headers=headers)
+
+    page.route("**/api/probe", answer)
+    ask = "async () => (await fetch('/api/probe')).json()"
+    assert page.evaluate(ask) == {"time": 1, "padding": padding}
+    state["time"] = 2
+    assert page.evaluate(ask) == {"time": 2, "padding": padding}
+    assert sent == ["none", "v1"]
+    # An answer that does not add up is asked for whole.
+    state.update(broken=True, time=3)
+    assert page.evaluate(ask) == {"time": 3, "padding": padding}
+    assert sent == ["none", "v1", "v2", None]
+
+
+def test_requests_of_a_workspace_moved_on_from_are_ended(page: Page, dashboard_site) -> None:
+    url, _ = dashboard_site
+    held, ended = [], []
+
+    def transcript(route):
+        if "workspace=w1" in route.request.url:
+            held.append(route)
+        else:
+            route.fulfill(json={"sessions": [], "session": None, "entries": [], "start": 0})
+
+    page.route("**/api/workspace-transcript?*", transcript)
+    page.route(
+        "**/api/workspace-agents?*",
+        lambda route: route.fulfill(
+            json={"agents": [], "sessions": [], "path": "/x", "workspace": None, "url": None}
+        ),
+    )
+    page.on("requestfailed", lambda request: ended.append(request.url))
+    page.goto(url + "/#watcher")
+    show = "id => void window.workspaceViewer.open({ workspace: id, name: id }, 'transcript')"
+    page.evaluate(show, "w1")
+    wait_for(page, lambda: len(held) == 1)
+    assert ended == []
+    page.evaluate(show, "w2")
+    wait_for(page, lambda: any("workspace=w1" in url for url in ended))
+    expect(page.locator("#ws-viewer-content")).to_contain_text("No Claude or Codex session")
+    expect(page.locator("#ws-viewer-error")).to_be_empty()
