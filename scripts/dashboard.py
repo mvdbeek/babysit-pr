@@ -577,7 +577,10 @@ def without_known_ended(value, known):
     brief = (known or "").startswith(BRIEF)
     if brief:
         value["jobs"] = [
-            without_ended_feedback(job) if job.get("details_omitted") else job
+            # One with nothing pending says so: unknown would be less to compare with.
+            without_ended_feedback(job)
+            if job.get("details_omitted") and job["pending_reviews"]
+            else job
             for job in value["jobs"]
         ]
     ended = [job for job in value["jobs"] if job.get("details_omitted")]

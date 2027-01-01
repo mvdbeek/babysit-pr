@@ -679,6 +679,16 @@ function renderDetail() {
       section.append(error);
     }
     body.prepend(section);
+  } else if (job.feedback_omitted && job.pending_reviews && !details?.job) {
+    const note = details?.error
+      ? el(
+          "p",
+          `Could not load the pending feedback: ${details.error}. Select the watch again to retry.`,
+          "cancel-error",
+        )
+      : el("p", "Loading pending feedback…", "watch-summary");
+    if (details?.error) note.setAttribute("role", "alert");
+    body.prepend(note);
   }
   const tabs = el("div", undefined, "tabs");
   tabs.setAttribute("role", "tablist");
@@ -2096,7 +2106,7 @@ async function loadStatus() {
 async function refresh(force = false) {
   // The lists of a tab not shown are large: on a slow network they wait, the first time,
   // for what is shown.
-  const wait = !data && !overviewVisible();
+  const wait = !force && !data && !overviewVisible();
   if (!wait) refreshOverviews(force);
   if (busy) return;
   busy = true;

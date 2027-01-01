@@ -157,6 +157,8 @@ def test_ended_watches_omit_ci_details_from_the_poll_but_keep_their_result(tmp_p
     value, brief = stopped("brief-")
     assert brief["feedback"] == [] and brief["feedback_omitted"] and brief["pending_reviews"] == 1
     assert brief["notification_actions"] == [{**moved, "before": {"status": "watching"}}]
+    (closed,) = (item for item in value["jobs"] if item["id"] == "job-2")
+    assert closed["feedback"] == [] and "feedback_omitted" not in closed
     again = ask(conn, "GET", "/api/status", headers={"X-Babysit-Ended": value["ended"]})[2]
     assert json.loads(again)["ended_unchanged"] is True
     full = json.loads(ask(conn, "GET", "/api/watch?id=job-3")[2])["job"]
