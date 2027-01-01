@@ -397,11 +397,15 @@
           artefacts.offer(),
         ]);
         if (token !== viewerRequest || viewer !== current) return;
-        if (data.kept) {
+        const short =
+          first && data.entries.length === FIRST_ENTRIES && data.start > (data.first || 0);
+        if (data.kept || short) {
           // `current.session` stays as it was chosen: a newer one may have started.
-          current.data = data;
-          renderTranscript(data, true);
-          byId("ws-viewer-meta").textContent += " · checking for newer messages…";
+          current.data = { ...data, short, kept: true };
+          renderTranscript(current.data, true);
+          byId("ws-viewer-meta").textContent += data.kept
+            ? " · checking for newer messages…"
+            : " · loading earlier entries…";
           // Whole, but sent as what changed since the kept page (polls.js).
           data = await read({});
           if (token !== viewerRequest || viewer !== current) return;
@@ -422,9 +426,6 @@
           current.data = data;
           renderTranscript(data, jump === null || jump === undefined);
           if (jump !== null && jump !== undefined) showFound(jump);
-          // The rest of the page, now that its end can be read.
-          if (first && data.entries.length === FIRST_ENTRIES && data.start > (data.first || 0))
-            void loadViewer({ before: data.start });
         }
       }
       byId("ws-viewer-error").textContent = "";
@@ -1911,7 +1912,18 @@
     byId("ws-message-send").disabled = sending || changingDocker || blocked;
     const holder = byId("ws-agent-interaction");
     const above = blocked && questionInTranscript(agent);
-    const state = JSON.stringify([agent?.pane, agent?.session, blocked, above, agent?.interaction]);
+    // It may be further up in a transcript that is still loading: a form drawn here
+    // meanwhile would go, with what was typed in it, once it is found there.
+    const loading =
+      blocked && !above && viewer?.mode === "transcript" && Boolean(viewer.data?.short);
+    const state = JSON.stringify([
+      agent?.pane,
+      agent?.session,
+      blocked,
+      above,
+      loading,
+      agent?.interaction,
+    ]);
     if (holder.dataset.state === state) return;
     holder.dataset.state = state;
     holder.replaceChildren();
@@ -1929,6 +1941,8 @@
     const choices = agent.interaction?.choices;
     if (question && above) {
       // Answered in the transcript's card; drawing it twice invites answering twice.
+    } else if (question && loading) {
+      holder.append(node("p", "Loading the question…", "pr-meta"));
     } else if (question) {
       const card = node("div", undefined, "ws-question");
       card.append(node("strong", "Live question from the agent"), answerControls(question, agent));

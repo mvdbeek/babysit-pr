@@ -948,30 +948,65 @@ def test_the_newest_entries_show_before_the_rest_is_sent(
     file.write_text(jsonl(*(claude_turn("user", checkout, f"Message {n}.") for n in range(260))))
     later = time.time() + 5
     os.utime(file, (later, later))
-    held = []
-    # Nothing but the shortened page is answered yet.
-    page.route(
-        "**/api/workspace-transcript?*",
-        lambda route: route.continue_() if "newest=30" in route.request.url else held.append(route),
+    hold, held, sizes = [True], [], []
+
+    def answer(route):
+        # Nothing but the shortened page is answered yet.
+        if hold[0] and "newest=30" not in route.request.url:
+            held.append(route)
+        else:
+            route.continue_()
+
+    page.route("**/api/workspace-transcript?*", answer)
+    page.on(
+        "response",
+        lambda r: (
+            "workspace-transcript" in r.url
+            and sizes.append((r.headers.get("x-babysit-delta"), len(r.body())))
+        ),
     )
     page.goto(f"http://127.0.0.1:{port}/#workspaces")
     line = page.locator("#ws-list tr").filter(has=page.get_by_text(name, exact=True))
-    line.get_by_role("button", name="Transcript", exact=True).click()
-    content = page.locator("#ws-viewer-content")
+    open_it = line.get_by_role("button", name="Transcript", exact=True)
+    open_it.click()
+    content, meta = page.locator("#ws-viewer-content"), page.locator("#ws-viewer-meta")
     newest = content.get_by_text("Message 259.", exact=True)
     expect(newest).to_be_in_viewport()
     expect(content.locator(".ws-msg")).to_have_count(30)
+    expect(meta).to_contain_text("loading earlier entries")
     # The rest follows by itself, above what is being read.
     deadline = time.monotonic() + 10
     while not held and time.monotonic() < deadline:
         page.wait_for_timeout(20)
-    assert len(held) == 1 and "before=230" in held[0].request.url
-    held[0].continue_()
-    expect(content.locator(".ws-msg")).to_have_count(230)
-    expect(newest).to_be_in_viewport()
-    expect(content.get_by_role("button", name="Show earlier entries (30)")).to_be_visible()
+    reading = content.get_by_text("Message 240.", exact=True)
+    reading.evaluate("element => element.scrollIntoView({block: 'center'})")
+    hold[0] = False
+    [rest] = held
+    rest.continue_()
+    expect(content.locator(".ws-msg")).to_have_count(200)
+    expect(meta).not_to_contain_text("loading")
+    expect(reading).to_be_in_viewport()
+    expect(content.get_by_role("button", name="Show earlier entries (60)")).to_be_visible()
     texts = content.locator(".ws-msg").all_inner_texts()
-    assert all(f"Message {30 + n}." in text for n, text in enumerate(texts))
+    assert all(f"Message {60 + n}." in text for n, text in enumerate(texts))
+    # Minimized further back than the first entries, it is restored to the same place.
+    reading = content.get_by_text("Message 100.", exact=True)
+    reading.evaluate("element => element.scrollIntoView({block: 'center'})")
+    page.get_by_role("button", name="Minimize workspace viewer").click()
+    page.locator(".ws-tray-restore").click()
+    expect(content.locator(".ws-msg")).to_have_count(200)
+    expect(reading).to_be_in_viewport()
+    # Opened again, only what is new is sent, in one answer.
+    page.get_by_role("button", name="Close workspace viewer").click()
+    with file.open("a") as stream:
+        stream.write(jsonl(claude_turn("user", checkout, "One more.")))
+    os.utime(file, (later, later))
+    page.wait_for_timeout(100)
+    sizes.clear()
+    open_it.click()
+    expect(content.get_by_text("One more.", exact=True)).to_be_in_viewport()
+    expect(content.locator(".ws-msg")).to_have_count(200)
+    assert sizes and all(base and size < 2000 for base, size in sizes)
 
 
 @pytest.mark.browser

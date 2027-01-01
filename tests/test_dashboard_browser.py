@@ -5545,6 +5545,45 @@ def test_a_question_the_transcript_shows_is_not_drawn_again_below_it(
     expect(page.get_by_role("button", name="Answer in w1:p2")).to_have_count(1)
 
 
+def test_a_question_before_the_first_entries_is_drawn_once_they_are_all_there(
+    page, dashboard_site, viewer_routes
+):
+    url, _ = dashboard_site
+    session = {"id": "s1", "agent": "claude", "updated": 1, "size": 1, "title": "Go"}
+    entries = [question_entry([QUESTION])]
+    entries += [{"role": "assistant", "text": f"Message {n}."} for n in range(40)]
+    held = []
+
+    def transcript(route):
+        start = 11 if "newest=30" in route.request.url else 0
+        page_of = {"sessions": [session], "session": session, "total": 41}
+        answer = {**page_of, "entries": entries[start:], "start": start}
+        if start:
+            route.fulfill(json=answer)
+        else:
+            held.append((route, answer))
+
+    page.route("**/api/workspace-transcript?*", transcript)
+    agent = viewer_routes["agents"][1]
+    question = question_entry([QUESTION], id="screen:question")
+    agent.update(
+        status="blocked", session="s1", interaction={"screen": "Live", "question": question}
+    )
+    viewer_routes["agents"] = [agent]
+    page.goto(url + "/#prs")
+    page.locator("#pr-list tr").first.get_by_role("button", name="Transcript", exact=True).click()
+    interaction = page.locator("#ws-agent-interaction")
+    # A form here would go, with what was typed in it, once the transcript has its own.
+    expect(interaction).to_contain_text("Loading the question…")
+    answer = page.get_by_role("button", name="Answer in w1:p2")
+    expect(answer).to_have_count(0)
+    [(route, whole)] = held
+    route.fulfill(json=whole)
+    expect(page.locator("#ws-viewer .ws-transcript .ws-question form")).to_have_count(1)
+    expect(interaction).to_contain_text("its question above")
+    expect(answer).to_have_count(1)
+
+
 @pytest.mark.parametrize("width", [390, 1280])
 def test_missing_question_is_answerable_without_the_transcript(
     page, dashboard_site, viewer_routes, width
