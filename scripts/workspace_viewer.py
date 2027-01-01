@@ -156,7 +156,7 @@ _scanned: dict[tuple[str, str], tuple[int, int, bool]] = {}
 SCANNED_FILES = 20000
 _subagents: dict[str, tuple[tuple, dict | None]] = {}
 # The names in a folder by its path, as (its version, they); see ``names_in``.
-_folders: dict[str, tuple[tuple[int, int], list[str]]] = {}
+_folders: dict[str, tuple[tuple, list[str]]] = {}
 FOLDERS_KEPT = 5000
 # A path spelled the one way, so that one below a folder begins with the folder's.
 NORMAL = re.compile(r"(?:/(?!/|\./|\.\Z)[^/]+)+", re.S)
@@ -319,10 +319,11 @@ def remember(workspace_id, root, spaces, *, recovered=False, machine=None):
             _checkouts.pop(next(iter(_checkouts)), None)
 
 
-def checkout_of(space, machine=None):
+def checkout_of(space, machine=None, now=False):
     """The resolved checkout a listed herdr workspace was opened on, if it still exists.
 
-    A worker's is the path its herdr names, never looked up on this filesystem.
+    A worker's is the path its herdr names, never looked up on this filesystem. ``now``
+    resolves it again rather than take what it was a moment ago.
     """
     if machine is not None:
         path = ((space.get("worktree") or {}) if isinstance(space, dict) else {}).get(
@@ -337,7 +338,9 @@ def checkout_of(space, machine=None):
             return path
         return None
     path = (space.get("worktree") or {}).get("checkout_path")
-    return resolved(path) if path and Path(path).is_dir() else None
+    if not path or not Path(path).is_dir():
+        return None
+    return str(Path(path).resolve()) if now else resolved(path)
 
 
 def resolved(path):
@@ -423,7 +426,7 @@ def live_workspace(workspace_id, machine=None, spaces=None):
     listed = spaces()
     own = next((w for w in listed if w.get("workspace_id") == workspace_id), None)
     if own is not None:
-        if checkout_of(own, machine) != root:
+        if checkout_of(own, machine, now=True) != root:
             # The ID now names another checkout: never act on the remembered one.
             raise ValueError("That herdr workspace now shows another checkout; refresh")
         remember(workspace_id, root, listed, machine=machine)
@@ -730,34 +733,48 @@ def codex_store():
     return Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "sessions"
 
 
-def names_in(folder):
+def names_in(folder, listed=None):
     """The names in ``folder``, listed again only once it changed; none if it is missing.
 
     Each look at a file lets the other threads run first, so beside busy ones a request
-    that makes thousands takes seconds. A folder's time changes with its names.
+    that makes thousands takes seconds. A folder's time changes with its names, and when
+    a file is replaced. ``listed(names)`` is told each time it is listed again.
     """
     key = str(folder)
     try:
         info = os.stat(key)
         with _lock:
             cached = _folders.get(key)
-        if cached and cached[0] == (info.st_ino, info.st_mtime_ns):
+        current = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
+        if cached and cached[0] == current:
             return cached[1]
-        settled = time.time() - info.st_mtime > FOLDER_SETTLED
+        settled = time.time() - max(info.st_mtime, info.st_ctime) > FOLDER_SETTLED
         names = os.listdir(key)
     except OSError:
         return []
+    if listed:
+        listed(names)
     if settled:
         with _lock:
             _folders.pop(key, None)
-            _folders[key] = ((info.st_ino, info.st_mtime_ns), names)
+            _folders[key] = (current, names)
             while len(_folders) > FOLDERS_KEPT:
                 _folders.pop(next(iter(_folders)), None)
     return names
 
 
 def codex_rollouts():
-    """Every Codex rollout of this machine: sessions/YEAR/MONTH/DAY/rollout-*.jsonl."""
+    """Every Codex rollout of this machine: sessions/YEAR/MONTH/DAY/rollout-*.jsonl.
+
+    The details of those in a folder that changed are forgotten: one may be another
+    session's file now, moved there, or the same session's with another checkout.
+    """
+
+    def forget(folder, names):
+        with _lock:
+            for name in names:
+                _details.pop(f"{folder}/{name}", None)
+
     folders = [str(codex_store())]
     for _ in range(3):
         folders = [
@@ -769,7 +786,7 @@ def codex_rollouts():
     return [
         f"{folder}/{name}"
         for folder in folders
-        for name in names_in(folder)
+        for name in names_in(folder, functools.partial(forget, folder))
         if name.startswith("rollout-") and name.endswith(".jsonl")
     ]
 
@@ -796,7 +813,8 @@ def session_files(root=None):
 
 def maybe_recorded_in(rollouts, root):
     """Those of ``rollouts`` not known to be recorded outside ``root``. A rollout's first
-    line says where it was, which never changes, so the others need no other look."""
+    line says where it was and is never changed in place, so while its folder is the
+    same (``codex_rollouts``) the others need no other look."""
     with _lock:
         known = [_details.get(path, (None, None))[1] for path in rollouts]
     top = f"{root}/"
@@ -885,16 +903,17 @@ def session_row(agent, file, found, account=None):
     return row
 
 
-def session_anywhere(session):
+def session_anywhere(session, recent=False):
     """A session's row wherever on this machine it was recorded, or None.
 
     ``sessions`` lists what was recorded in the checkout. An agent started in a pane
     that had left the checkout records its session under that other directory, though
-    herdr lists it in the checkout's workspace.
+    herdr lists it in the checkout's workspace. ``recent`` takes the files found in the
+    last CHECKOUT_TTL seconds, for a viewer that asks again every few.
     """
     key = (session, Path.home(), os.environ.get("CLAUDE_CONFIG_DIR"), codex_store())
     with _lock:
-        cached = _found.get(key)
+        cached = _found.get(key) if recent else None
     if cached and time.monotonic() - cached[0] < CHECKOUT_TTL:
         rows = session_rows(session, cached[1])
         if len(rows) == len(cached[1]):  # None of them is gone.
@@ -1081,13 +1100,13 @@ def list_remote_forks(home, machine, path):
     return listed
 
 
-def recent_forks(root, session=None, wait=FORKS_WAIT):
+def recent_forks(root, session=None, wait=None):
     """``forks`` of the checkout ``root`` as last listed.
 
     Listing them looks at every subagent transcript of this machine, which beside busy
     threads takes seconds. Older than SESSION_TTL, they are listed again for the next
     request while this one goes on. Never listed yet, they are waited for ``wait``
-    seconds (None for as long as it takes), and left to the next request after that.
+    seconds, and left to the next request after that; without it, as long as it takes.
     A ``session`` named like a fork that neither they nor the store have is looked for
     at once, not by a listing under way, which may have begun before it was there.
     """
@@ -1760,6 +1779,15 @@ def kept_listing(row, machine, homes=claude_accounts.homes):
     else:
         # Listed no longer only because newer ones filled the list: read on as ever.
         session["_file"] = Path(row["file"])
+        # Or a fork whose listing is still under way: it says so all the same.
+        if remote_probe.subagent_transcript(row["file"]):
+            with contextlib.suppress(OSError, ValueError):
+                if facts := subagent_facts(session["_file"]):
+                    session.update(
+                        fork_of=session["_file"].parent.parent.name,
+                        recorded_in=facts["cwd"],
+                        subagent=facts["subagent"],
+                    )
     return session
 
 
@@ -1898,7 +1926,8 @@ def transcript(
         around,
         later,
         unlisted_session(
-            kept_beyond("", Path(path).resolve()), elsewhere(running, session_anywhere)
+            kept_beyond("", Path(path).resolve()),
+            elsewhere(running, functools.partial(session_anywhere, recent=True)),
         ),
         newest,
     )
@@ -2072,7 +2101,14 @@ def transcript_page(
         # A session recorded here before any subagent of another that worked here.
         chosen = next(
             (s for s in listed if s["id"] == prefer),
-            next((s for s in listed if not s.get("fork_of")), listed[0]),
+            next(
+                (
+                    s
+                    for s in listed
+                    if not s.get("fork_of") and not remote_probe.SUBAGENT.fullmatch(s["id"])
+                ),
+                listed[0],
+            ),
         )
     else:
         if not isinstance(session, str) or not SESSION.match(session):

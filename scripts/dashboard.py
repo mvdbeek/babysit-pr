@@ -97,7 +97,9 @@ class Stalls:
     """
 
     EVERY = 0.25
-    HERE = str(Path(__file__).resolve().parent) + os.sep
+    HERE = tuple(
+        {os.path.dirname(f(__file__)) + os.sep for f in (os.path.abspath, os.path.realpath)}
+    )
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -109,7 +111,10 @@ class Stalls:
             self.requests[threading.get_ident()] = (started, collections.Counter())
             start, self.watching = not self.watching, True
         if start:
-            threading.Thread(target=self.watch, name="slow-requests", daemon=True).start()
+            try:
+                threading.Thread(target=self.watch, name="slow-requests", daemon=True).start()
+            except RuntimeError:  # No thread to be had: the next request tries again.
+                self.watching = False
 
     def end(self):
         """The functions this thread's request was most often seen in, as text."""

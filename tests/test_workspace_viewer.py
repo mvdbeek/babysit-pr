@@ -574,6 +574,7 @@ def test_a_fork_that_worked_here_is_listed_and_read_though_its_session_is_elsewh
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(wv, "_scanned", {})
     monkeypatch.setattr(wv, "_subagents", {})
+    monkeypatch.setattr(wv, "FORKS_WAIT", 30)
     elsewhere = folder.parent / "-elsewhere"
     fork = subagent(
         elsewhere,
@@ -663,6 +664,7 @@ def test_forks_are_listed_again_in_the_background_and_at_once_for_a_new_one(
     monkeypatch.setenv("HOME", str(tmp_path))
     for name in ("_scanned", "_subagents", "_forks"):
         monkeypatch.setattr(wv, name, {})
+    monkeypatch.setattr(wv, "FORKS_WAIT", 30)
     listings, list_now = [], wv.forks
     monkeypatch.setattr(wv, "forks", lambda root: listings.append(root) or list_now(root))
 
@@ -737,6 +739,7 @@ def test_codex_rollouts_of_other_checkouts_are_looked_at_once(stores, monkeypatc
     checkout, _, day = stores
     monkeypatch.setattr(wv, "_details", {})
     monkeypatch.setattr(wv, "_folders", {})
+    monkeypatch.setattr(wv, "FOLDER_SETTLED", -1)
 
     def rollout(number, cwd):
         sid = f"{CODEX_SID[:-1]}{number}"
@@ -753,10 +756,11 @@ def test_codex_rollouts_of_other_checkouts_are_looked_at_once(stores, monkeypatc
     assert {s["id"] for s in wv.sessions(checkout)} == {SID, CODEX_SID, below}
     assert str(away) in looked
     looked.clear()
+    assert {s["id"] for s in wv.sessions(checkout)} == {SID, CODEX_SID, below}
+    assert str(away) not in looked and looked
     # A new one is seen at once, though its folder was listed a moment ago.
     new = rollout(7, str(checkout.resolve()))[0]
     assert {s["id"] for s in wv.sessions(checkout)} == {SID, CODEX_SID, below, new}
-    assert str(away) not in looked and looked
 
 
 def test_a_folder_is_listed_again_only_once_it_changed(tmp_path, monkeypatch):
@@ -766,7 +770,7 @@ def test_a_folder_is_listed_again_only_once_it_changed(tmp_path, monkeypatch):
     (tmp_path / "a").touch()
     # Changed just now: another change could still carry the same time.
     assert wv.names_in(tmp_path) == wv.names_in(tmp_path) == ["a"] and len(listed) == 2
-    os.utime(tmp_path, (1, 1))
+    monkeypatch.setattr(wv, "FOLDER_SETTLED", -1)
     assert wv.names_in(tmp_path) == wv.names_in(tmp_path) == ["a"] and len(listed) == 3
     (tmp_path / "b").touch()
     assert sorted(wv.names_in(tmp_path)) == ["a", "b"]
@@ -781,14 +785,61 @@ def test_a_session_found_elsewhere_is_looked_for_again_once_its_file_moved(store
         wv, "files_anywhere", lambda session: searches.append(session) or search(session)
     )
     file = folder / f"{SID}.jsonl"
-    assert wv.session_anywhere(SID)["_file"] == wv.session_anywhere(SID)["_file"] == file
+    for _ in range(3):
+        assert wv.session_anywhere(SID, recent=True)["_file"] == file
     assert len(searches) == 1
     moved = folder.with_name("-moved") / file.name
     moved.parent.mkdir()
     file.rename(moved)
-    assert wv.session_anywhere(SID)["_file"] == moved and len(searches) == 2
+    assert wv.session_anywhere(SID, recent=True)["_file"] == moved and len(searches) == 2
+    # A message about to resume it looks for it afresh.
+    assert wv.session_anywhere(SID)["_file"] == moved and len(searches) == 3
     moved.unlink()
-    assert wv.session_anywhere(SID) is None
+    assert wv.session_anywhere(SID, recent=True) is None
+
+
+def test_a_rollout_replaced_by_one_of_another_checkout_is_listed_there(
+    stores, tmp_path, monkeypatch
+):
+    checkout, _, day = stores
+    monkeypatch.setattr(wv, "FOLDER_SETTLED", -1)
+    sid = f"{CODEX_SID[:-1]}8"
+    file = day / f"rollout-x-{sid}.jsonl"
+    write_jsonl(file, {"type": "session_meta", "payload": {"id": sid, "cwd": "/elsewhere"}})
+    for _ in range(2):
+        assert sid not in {s["id"] for s in wv.sessions(checkout)}
+    moved = tmp_path / "moved.jsonl"
+    write_jsonl(moved, {"type": "session_meta", "payload": {"id": sid, "cwd": str(checkout)}})
+    moved.replace(file)
+    assert sid in {s["id"] for s in wv.sessions(checkout)}
+
+
+def test_a_checkout_never_opens_on_a_fork_still_being_listed(stores, tmp_path, monkeypatch):
+    checkout, folder, _ = stores
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for name in ("_scanned", "_subagents", "_forks"):
+        monkeypatch.setattr(wv, name, {})
+    monkeypatch.setattr(wv, "FORKS_WAIT", 30)
+    edit = side_call("/elsewhere", "Write", {"file_path": f"{checkout}/a.py"})
+    file = subagent(folder.parent / "-elsewhere", PARENT, "a0", edit)
+    later = time.time() + 60
+    os.utime(file, (later, later))
+    wanted = ("fork_of", "recorded_in", "subagent")
+    listed = wv.transcript(checkout, "agent-a0")["session"]
+    shown = wv.transcript(checkout)["session"]["id"]
+    assert shown != "agent-a0" and listed["fork_of"] == PARENT
+    # After a restart the store alone has it, until the listing is done.
+    go, forks = threading.Event(), wv.forks
+    monkeypatch.setattr(wv, "_forks", {})
+    monkeypatch.setattr(wv, "FORKS_WAIT", 0.01)
+    monkeypatch.setattr(wv, "forks", lambda root: go.wait(10) and forks(root))
+    try:
+        page = wv.transcript(checkout)
+        assert page["session"]["id"] == shown
+        fork = next(s for s in page["sessions"] if s["id"] == "agent-a0")
+        assert {k: fork[k] for k in wanted} == {k: listed[k] for k in wanted}
+    finally:
+        go.set()
 
 
 def test_a_running_agents_session_is_read_wherever_it_was_recorded(stores, tmp_path):
