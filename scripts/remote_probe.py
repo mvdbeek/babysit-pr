@@ -7204,12 +7204,13 @@ def _run_probe(run, home, worker, timeout):
         with _loaders_lock:
             if _sent.get(key, started) < started:
                 _send_whole[key] = started + RESEND  # Sent before, and not kept.
-        timeout = int(timeout - (time.monotonic() - started))
-        if timeout < 1:
+        timeout -= time.monotonic() - started
+        if timeout <= 0:
             raise subprocess.TimeoutExpired("probe", timeout)
     result = run(whole, timeout)
-    with _loaders_lock:
-        _sent[key] = time.monotonic()
+    if result.returncode != 255:  # Else ssh failed: it may not have arrived.
+        with _loaders_lock:
+            _sent[key] = time.monotonic()
     return result
 
 

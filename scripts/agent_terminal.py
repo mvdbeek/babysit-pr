@@ -22,7 +22,7 @@ import workspace_viewer
 from pr_workspaces import PANE, herdr, run
 
 # Read once per poll: the visible screen, with its colours as escape sequences.
-SCREEN_TIMEOUT = 8
+SCREEN_TIMEOUT = 15
 MAX_SCREEN = 200_000
 # One modifier chain and a key, in herdr's spelling ("esc", "ctrl+c", "shift+tab", "7").
 KEY = re.compile(
