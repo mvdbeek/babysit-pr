@@ -5545,16 +5545,20 @@ def test_a_question_the_transcript_shows_is_not_drawn_again_below_it(
     expect(page.get_by_role("button", name="Answer in w1:p2")).to_have_count(1)
 
 
+@pytest.mark.parametrize("order", ["transcript first", "agents first"])
 def test_a_question_before_the_first_entries_is_drawn_once_they_are_all_there(
-    page, dashboard_site, viewer_routes
+    page, dashboard_site, viewer_routes, order
 ):
     url, _ = dashboard_site
     session = {"id": "s1", "agent": "claude", "updated": 1, "size": 1, "title": "Go"}
     entries = [question_entry([QUESTION])]
     entries += [{"role": "assistant", "text": f"Message {n}."} for n in range(40)]
-    held = []
+    held, early = [], []
 
     def transcript(route):
+        if order == "agents first" and not early:
+            early.append(route)
+            return
         start = 11 if "newest=30" in route.request.url else 0
         page_of = {"sessions": [session], "session": session, "total": 41}
         answer = {**page_of, "entries": entries[start:], "start": start}
@@ -5573,6 +5577,10 @@ def test_a_question_before_the_first_entries_is_drawn_once_they_are_all_there(
     page.goto(url + "/#prs")
     page.locator("#pr-list tr").first.get_by_role("button", name="Transcript", exact=True).click()
     interaction = page.locator("#ws-agent-interaction")
+    if order == "agents first":
+        # Nothing is typed in the form drawn meanwhile, so it makes way.
+        expect(interaction).to_contain_text("Live question from the agent")
+        transcript(early[0])
     # A form here would go, with what was typed in it, once the transcript has its own.
     expect(interaction).to_contain_text("Loading the question…")
     answer = page.get_by_role("button", name="Answer in w1:p2")
@@ -5582,6 +5590,50 @@ def test_a_question_before_the_first_entries_is_drawn_once_they_are_all_there(
     expect(page.locator("#ws-viewer .ws-transcript .ws-question form")).to_have_count(1)
     expect(interaction).to_contain_text("its question above")
     expect(answer).to_have_count(1)
+
+
+def test_a_live_question_outlasts_a_transcript_that_loads_or_fails(
+    page, dashboard_site, viewer_routes
+):
+    url, _ = dashboard_site
+    session = {"id": "s1", "agent": "claude", "updated": 1, "size": 1, "title": "Go"}
+    entries = [{"role": "assistant", "text": f"Message {n}."} for n in range(40)]
+    fails, short = [True], []
+
+    def transcript(route):
+        start = 10 if "newest=30" in route.request.url else 0
+        if start:
+            short.append(route.request.url)
+        elif fails[0]:
+            route.fulfill(status=400, json={"error": "The worker did not answer"})
+            return
+        page_of = {"sessions": [session], "session": session, "total": 40}
+        route.fulfill(json={**page_of, "entries": entries[start:], "start": start})
+
+    page.route("**/api/workspace-transcript?*", transcript)
+    agent = viewer_routes["agents"][1]
+    question = question_entry([QUESTION], id="screen:question")
+    agent.update(
+        status="blocked", session="s1", interaction={"screen": "Live", "question": question}
+    )
+    viewer_routes["agents"] = [agent]
+    page.goto(url + "/#prs")
+    page.locator("#pr-list tr").first.get_by_role("button", name="Transcript", exact=True).click()
+    # The rest of the transcript cannot be read: the question is answered without it.
+    expect(page.locator("#ws-viewer-error")).to_have_text("The worker did not answer")
+    typed = page.locator("#ws-agent-interaction").get_by_label("Other answer to: Merge")
+    typed.fill("Restart only")
+    fails[0] = False
+    messages = page.locator("#ws-viewer .ws-transcript .ws-msg")
+    page.locator("#ws-viewer").get_by_role("button", name="Refresh", exact=True).click()
+    expect(messages).to_have_count(40)
+    expect(typed).to_have_value("Restart only")
+    page.locator("#ws-view-diff").click()
+    expect(messages).to_have_count(0)
+    page.locator("#ws-view-transcript").click()
+    expect(messages).to_have_count(40)
+    expect(typed).to_have_value("Restart only")
+    assert len(short) >= 2
 
 
 @pytest.mark.parametrize("width", [390, 1280])

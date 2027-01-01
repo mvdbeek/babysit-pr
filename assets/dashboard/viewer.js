@@ -433,6 +433,11 @@
       if (token === viewerRequest && viewer === current) {
         if (!options.after) byId("ws-viewer-meta").textContent = "";
         byId("ws-viewer-error").textContent = error.message;
+        if (current.data?.short) {
+          // A question waiting for the whole page can be answered without it.
+          current.data.short = false;
+          syncInteraction();
+        }
         // A failed diff still offers its other choices, such as uncommitted changes only.
         if (current.mode === "diff") diffControls(null);
         // A share that could not be read can be asked again.
@@ -1359,17 +1364,19 @@
     }
   }
   // Agents arrive after the transcript: open questions are drawn again with them.
+  // Whether a form in `element` is being filled in: it is then left alone.
+  function filling(element) {
+    return (
+      element.contains(document.activeElement) ||
+      Boolean(element.querySelector("form :checked, form input[type=text]:not(:placeholder-shown)"))
+    );
+  }
   function refreshQuestions() {
     if (viewer?.mode !== "transcript" || !viewer.data?.entries) return;
     viewer.data.entries.forEach((entry, index) => {
       const shown = viewer.nodes[index];
       if (!answerable(entry) || !shown || shown.dataset.state === answerState(entry)) return;
-      // A form being filled in is left alone.
-      if (
-        shown.contains(document.activeElement) ||
-        shown.querySelector("form :checked, form input[type=text]:not(:placeholder-shown)")
-      )
-        return;
+      if (filling(shown)) return;
       const card = questionCard(entry);
       shown.replaceWith(card);
       viewer.nodes[index] = card;
@@ -1912,19 +1919,23 @@
     byId("ws-message-send").disabled = sending || changingDocker || blocked;
     const holder = byId("ws-agent-interaction");
     const above = blocked && questionInTranscript(agent);
+    const state = JSON.stringify([agent?.pane, agent?.session, blocked, above, agent?.interaction]);
     // It may be further up in a transcript that is still loading: a form drawn here
     // meanwhile would go, with what was typed in it, once it is found there.
     const loading =
-      blocked && !above && viewer?.mode === "transcript" && Boolean(viewer.data?.short);
-    const state = JSON.stringify([
-      agent?.pane,
-      agent?.session,
-      blocked,
-      above,
-      loading,
-      agent?.interaction,
-    ]);
-    if (holder.dataset.state === state) return;
+      blocked &&
+      !above &&
+      viewer?.mode === "transcript" &&
+      Boolean(viewer.data?.short) &&
+      viewer.data.session?.id === agent.session &&
+      Boolean(agent.interaction?.question);
+    if (holder.dataset.state === state && (!loading || filling(holder))) return;
+    if (loading) {
+      if (holder.dataset.state === "loading") return;
+      holder.dataset.state = "loading";
+      holder.replaceChildren(node("p", "Loading the question…", "pr-meta"));
+      return;
+    }
     holder.dataset.state = state;
     holder.replaceChildren();
     if (!blocked) return;
@@ -1941,8 +1952,6 @@
     const choices = agent.interaction?.choices;
     if (question && above) {
       // Answered in the transcript's card; drawing it twice invites answering twice.
-    } else if (question && loading) {
-      holder.append(node("p", "Loading the question…", "pr-meta"));
     } else if (question) {
       const card = node("div", undefined, "ws-question");
       card.append(node("strong", "Live question from the agent"), answerControls(question, agent));
