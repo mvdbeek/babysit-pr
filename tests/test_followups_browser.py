@@ -95,7 +95,9 @@ def test_ended_watches_stay_listed_while_polls_leave_them_out(page: Page, dashbo
     answers = []
 
     def status(route):
-        response = route.fetch()
+        # Whole, not as what changed (test_polls_are_rebuilt_from_what_changed).
+        headers = {k: v for k, v in route.request.headers.items() if k != "x-babysit-base"}
+        response = route.fetch(headers=headers)
         answers.append(response.json())
         route.fulfill(response=response)
 
@@ -439,3 +441,32 @@ def test_polls_are_rebuilt_from_what_changed(page: Page, dashboard_site) -> None
     state.update(broken=True, time=3)
     assert page.evaluate(ask) == {"time": 3, "padding": padding}
     assert sent == ["none", "v1", "v2", None]
+
+
+def test_requests_of_a_workspace_moved_on_from_are_ended(page: Page, dashboard_site) -> None:
+    url, _ = dashboard_site
+    held, ended = [], []
+
+    def transcript(route):
+        if "workspace=w1" in route.request.url:
+            held.append(route)
+        else:
+            route.fulfill(json={"sessions": [], "session": None, "entries": [], "start": 0})
+
+    page.route("**/api/workspace-transcript?*", transcript)
+    page.route(
+        "**/api/workspace-agents?*",
+        lambda route: route.fulfill(
+            json={"agents": [], "sessions": [], "path": "/x", "workspace": None, "url": None}
+        ),
+    )
+    page.on("requestfailed", lambda request: ended.append(request.url))
+    page.goto(url + "/#watcher")
+    show = "id => void window.workspaceViewer.open({ workspace: id, name: id }, 'transcript')"
+    page.evaluate(show, "w1")
+    wait_for(page, lambda: len(held) == 1)
+    assert ended == []
+    page.evaluate(show, "w2")
+    wait_for(page, lambda: any("workspace=w1" in url for url in ended))
+    expect(page.locator("#ws-viewer-content")).to_contain_text("No Claude or Codex session")
+    expect(page.locator("#ws-viewer-error")).to_be_empty()

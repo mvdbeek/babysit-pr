@@ -130,8 +130,16 @@
       .map(([name, value]) => `${encodeURIComponent(name)}=${encodeURIComponent(value)}`)
       .join("&");
   }
-  async function getJSON(path, params) {
-    const response = await fetch(`${path}?${query(params)}`);
+  // The latest content and agents requests. An overtaken answer is dropped (viewerRequest,
+  // agentsRequest), so its request is ended: on a slow connection it would hold up the rest.
+  const latest = { content: null, agents: null };
+  function overtake(kind) {
+    latest[kind]?.abort();
+    latest[kind] = new AbortController();
+    return latest[kind].signal;
+  }
+  async function getJSON(path, params, signal) {
+    const response = await fetch(`${path}?${query(params)}`, { signal });
     let value;
     try {
       value = await response.json();
@@ -305,29 +313,38 @@
     const current = viewer;
     if (!current) return;
     const token = ++viewerRequest;
+    const signal = overtake("content");
     viewerInflight += 1;
     try {
       if (current.mode === "terminal") {
-        const data = await getJSON("/api/workspace-terminal", {
-          workspace: current.entry.workspace,
-          pane: current.pane,
-        });
+        const data = await getJSON(
+          "/api/workspace-terminal",
+          {
+            workspace: current.entry.workspace,
+            pane: current.pane,
+          },
+          signal,
+        );
         if (token !== viewerRequest || viewer !== current) return;
         current.data = data;
         current.pane = data.pane;
         terminal.render(data);
       } else if (current.mode === "artefacts") {
-        const data = await getJSON("/api/workspace-artefacts", where(current.entry));
+        const data = await getJSON("/api/workspace-artefacts", where(current.entry), signal);
         if (token !== viewerRequest || viewer !== current) return;
         current.data = data;
         artefacts.render(data);
       } else if (current.mode === "diff") {
-        const data = await getJSON("/api/workspace-diff", {
-          ...where(current.entry),
-          scope: current.scope,
-          base: current.scope === "branch" ? current.base : null,
-          commit: current.scope === "branch" ? current.commit : null,
-        });
+        const data = await getJSON(
+          "/api/workspace-diff",
+          {
+            ...where(current.entry),
+            scope: current.scope,
+            base: current.scope === "branch" ? current.base : null,
+            commit: current.scope === "branch" ? current.commit : null,
+          },
+          signal,
+        );
         if (token !== viewerRequest || viewer !== current) return;
         current.data = data;
         current.base = data.base;
@@ -335,10 +352,14 @@
         current.commit = data.commit ?? null;
         renderDiff(data);
       } else if (current.query) {
-        const data = await getJSON("/api/workspace-search", {
-          ...where(current.entry),
-          q: current.query,
-        });
+        const data = await getJSON(
+          "/api/workspace-search",
+          {
+            ...where(current.entry),
+            q: current.query,
+          },
+          signal,
+        );
         if (token !== viewerRequest || viewer !== current) return;
         renderSearch(data);
       } else {
@@ -347,14 +368,18 @@
         current.jump = null;
         // Pictures are shown from the share, so whether there is one comes first.
         const [data] = await Promise.all([
-          getJSON("/api/workspace-transcript", {
-            ...where(current.entry),
-            session: current.session,
-            before: options.before,
-            after: options.after,
-            later: options.later,
-            around: jump ?? undefined,
-          }),
+          getJSON(
+            "/api/workspace-transcript",
+            {
+              ...where(current.entry),
+              session: current.session,
+              before: options.before,
+              after: options.after,
+              later: options.later,
+              around: jump ?? undefined,
+            },
+            signal,
+          ),
           artefacts.offer(),
         ]);
         if (token !== viewerRequest || viewer !== current) return;
@@ -1471,7 +1496,7 @@
   async function fetchAgents(entry) {
     const token = ++agentsRequest;
     try {
-      const value = await getJSON("/api/workspace-agents", recipient(entry));
+      const value = await getJSON("/api/workspace-agents", recipient(entry), overtake("agents"));
       if (viewer?.entry !== entry || token !== agentsRequest) return;
       if (draft.path && draft.path !== value.path) {
         // The workspace ID now names another checkout: its old draft does not apply.
@@ -3709,6 +3734,8 @@
     const back = viewer && returnFocus();
     viewer = null;
     viewerRequest += 1; // Responses still on their way are dropped.
+    overtake("content");
+    overtake("agents");
     opener = null;
     openerList = null;
     back?.focus();

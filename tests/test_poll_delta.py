@@ -100,6 +100,11 @@ def test_a_page_is_sent_what_changed_since_the_answer_it_holds(ask):
     assert json.loads(text)["time"] == 5 and len(operations) < len(text) / 20
     assert changed["X-Babysit-Length"] == str(len(text))
     assert changed["X-Babysit-Version"] == poll_delta.version(text)
+    # Nothing in common: the whole answer is the smaller one.
+    value.update(rows=[f'"{n}"' for n in range(1000)], time=6)
+    headers, whole = get(changed["X-Babysit-Version"])
+    assert "X-Babysit-Delta" not in headers and json.loads(whole)["rows"] == value["rows"]
+    text = whole
     # A version the server no longer has, as after a restart: everything again.
     headers, whole = get("f" * 32)
     assert whole == text and "X-Babysit-Delta" not in headers

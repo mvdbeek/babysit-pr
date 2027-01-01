@@ -894,8 +894,10 @@ class Handler(BaseHTTPRequestHandler):
             self.server.answers.keep(self.path, name, text)
             headers = [("X-Babysit-Version", name), ("X-Babysit-Length", str(len(text)))]
             if held is not None:
-                text = json.dumps(poll_delta.delta(held, text))
-                headers.append(("X-Babysit-Delta", base))
+                changes = json.dumps(poll_delta.delta(held, text))
+                if len(changes) < len(text):
+                    text = changes
+                    headers.append(("X-Babysit-Delta", base))
         self.send_body(code, text.encode(), "application/json; charset=utf-8", headers=headers)
 
     def fail(self, code, message):
