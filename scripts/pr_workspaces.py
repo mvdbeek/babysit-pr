@@ -380,8 +380,16 @@ class SmallFiles:
 
     def __init__(self):
         self.known: dict[Path, tuple[tuple, str]] = {}
+        self.read: set[Path] = set()
+
+    def forget(self):
+        """Forget what was not asked for since the last time: worktrees come and go."""
+        for path in self.known.keys() - self.read:
+            del self.known[path]
+        self.read.clear()
 
     def __call__(self, path):
+        self.read.add(path)
         found = os.lstat(path)
         mark = found.st_ino, found.st_size, found.st_mtime_ns, found.st_ctime_ns
         known = self.known.get(path)
@@ -455,23 +463,24 @@ class Clones:
         self.known: dict[Path, tuple[float, list, tuple]] = {}
         # What was read of each clone's small files, by clone: one thread reads a clone.
         self.files: dict[Path, SmallFiles] = {}
-        # Each clone's ``file_remotes``, by the mark of its config.
-        self.named: dict[Path, tuple[tuple, dict]] = {}
+        # Each clone's ``file_remotes``, when they were read and its config's mark then.
+        self.named: dict[Path, tuple[float, tuple, dict]] = {}
 
     def remotes(self, root):
-        """``file_remotes`` of the clone at ``root``, read again once its config changed."""
+        """``file_remotes`` of the clone at ``root``, read again once its config changed
+        or after CLONE_RECHECK seconds."""
         mark = file_mark(root / ".git" / "config")
         if mark is None:
             return {}
-        known = self.named.get(root)
-        if known is None or known[0] != mark:
-            known = self.named[root] = (mark, file_remotes(root / ".git"))
-        return known[1]
+        now, known = time.monotonic(), self.named.get(root)
+        if known is None or known[1] != mark or now - known[0] >= CLONE_RECHECK:
+            known = self.named[root] = (now, mark, file_remotes(root / ".git"))
+        return known[2]
 
     def worktrees(self, root, wanted):
-        mark = clone_mark(
-            root, self.files.setdefault(root, SmallFiles())
-        )  # Before Git reads: a change meanwhile is read again.
+        files = self.files.setdefault(root, SmallFiles())
+        mark = clone_mark(root, files)  # Before Git reads: a change meanwhile is read again.
+        files.forget()
         now = time.monotonic()
         known = self.known.get(root)
         if known and mark is not None and known[1] == mark and now - known[0] < CLONE_RECHECK:

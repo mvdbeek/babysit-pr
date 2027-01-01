@@ -181,3 +181,16 @@ def test_a_clones_remotes_are_read_again_once_its_config_changed(clone, monkeypa
     assert clones.remotes(clone) == {**first, "upstream": "up/repo"} and len(reads) == 2
     clones.keep([], [])
     assert not clones.named and clones.remotes(clone.parent / "missing") == {}
+
+
+def test_removed_worktrees_are_forgotten(clone):
+    clones = pw.Clones()
+    clones.worktrees(clone, {"test/repo"})
+    kept = set(clones.files[clone].known)
+    add(clone, None)
+    clones.worktrees(clone, {"test/repo"})
+    assert set(clones.files[clone].known) > kept
+    remove(clone, clone.parent / "side")
+    remove(clone, clone.parent / "new")
+    clones.worktrees(clone, {"test/repo"})
+    assert set(clones.files[clone].known) < kept
