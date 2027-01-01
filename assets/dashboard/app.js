@@ -2030,10 +2030,14 @@ function refreshOverviews(force = false) {
   if (!$("prs-panel").hidden) void refreshAgentReviews();
 }
 // Agents' reviews of pull requests (the review sweep's and pr-review rounds), the newest
-// per PR, read at most once a minute while the PR list is shown.
+// per listed PR, read while the PR list is shown: at most once a minute, or once the list
+// synced again, since it may then name a PR the last answer left out.
+let agentReviewsSynced = null;
 async function refreshAgentReviews() {
-  if (Date.now() - agentReviewsFetched < 60000) return;
+  const synced = prTable.data?.synced_at ?? null;
+  if (Date.now() - agentReviewsFetched < 60000 && synced === agentReviewsSynced) return;
   agentReviewsFetched = Date.now();
+  agentReviewsSynced = synced;
   try {
     agentReviews = (await get("/api/agent-reviews?listed=1")).reviews || {};
     prTable.render();
