@@ -11,7 +11,7 @@ import pytest
 
 
 def rebuild(old, operations):
-    """As ``rebuild`` in assets/dashboard/auth.js."""
+    """As ``rebuild`` in assets/dashboard/polls.js."""
     pieces = old.split(poll_delta.SEPARATOR)
     found = []
     for operation in operations:
