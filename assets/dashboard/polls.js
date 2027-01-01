@@ -106,7 +106,9 @@
       if (Date.now() - opened < SHORT) throw Error("Ended early");
       wait = 0; // Ended after its time, as it does: followed again at once.
     } catch {
-      wait = Math.min(60000, Math.max(5000, wait * 2));
+      if (Date.now() - opened >= SHORT) wait = 0;
+      // Closed from here (a hidden page, other addresses), nothing went wrong.
+      if (stream === mine) wait = Math.min(60000, Math.max(5000, wait * 2));
     } finally {
       if (stream === mine) {
         stream = null;

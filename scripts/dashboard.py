@@ -966,7 +966,9 @@ class Handler(BaseHTTPRequestHandler):
         headers = list(headers)
         # A page that can rebuild an answer is sent what changed since the one it holds.
         base = self.headers.get("X-Babysit-Base")
-        if base and code == 200 and self.command == "GET" and len(text) >= poll_delta.MIN_SIZE:
+        # Small ones are not worth it, but a stream follows only answers with a version.
+        worth = len(text) >= poll_delta.MIN_SIZE or self.path in event_stream.POLLED
+        if base and code == 200 and self.command == "GET" and worth:
             name, held = poll_delta.version(text), self.server.answers.get(self.path, base)
             self.server.answers.keep(self.path, name, text)
             headers += [("X-Babysit-Version", name), ("X-Babysit-Length", str(len(text)))]
@@ -2045,7 +2047,9 @@ class Handler(BaseHTTPRequestHandler):
                 ended = self.headers.get("X-Babysit-Ended")
                 started, actions = time.monotonic(), self.server.actions.count
                 text = json.dumps(polled_answer(self.server, route.path, ended, fresh))
-                self.server.feed.put(route.path, ended, started, actions, text)
+                # Unless asked to refresh, the attention feed may be seconds old already.
+                if fresh or route.path != "/api/attention":
+                    self.server.feed.put(route.path, ended, started, actions, text)
                 self.send_text(200, text, headers)
             elif route.path == "/api/events":
                 self.events(route.query)

@@ -133,6 +133,19 @@ def test_what_a_page_asked_for_is_shared_and_a_refresh_counts_as_an_action(site,
     assert site.feed.text("/api/tags", None, before) == "later"
 
 
+def test_small_answers_can_be_followed_too(site):
+    site.state = {"n": 1}
+    answer = call(site, "GET", "/api/tags", {"X-Babysit-Base": "none"})
+    assert answer.getheader("X-Babysit-Version") == poll_delta.version('{"n": 1}')
+
+
+def test_an_attention_feed_that_may_be_old_is_not_shared_as_new(site):
+    call(site, "GET", "/api/attention")
+    assert ("/api/attention", None) not in site.feed.texts
+    call(site, "GET", "/api/attention?refresh=1")
+    assert ("/api/attention", None) in site.feed.texts
+
+
 def test_keystrokes_are_not_counted_as_actions(site):
     json_type = {"Content-Type": "application/json"}
     for action, counted in (("workspace-keys", False), ("voice-log", False), ("tags", True)):
@@ -230,3 +243,23 @@ def test_the_status_poll_makes_no_requests_once_followed(page, site, tmp_path):
     page.locator("#show-ended").click()
     expect(page.locator("#list .watch")).to_have_count(8)
     until(page, lambda: time.monotonic() - asked[-1] > 11, 40)
+
+
+@pytest.mark.browser
+def test_a_page_shown_again_is_followed_again_without_a_longer_wait(page, site):
+    url = f"http://127.0.0.1:{site.server_port}"
+    opened = []
+    page.on("request", lambda r: "/api/events" in r.url and opened.append(r.url))
+    page.goto(url + "/#watcher")
+    until(page, lambda: opened)
+    show = """hidden => {
+        Object.defineProperty(document, "hidden", {get: () => hidden, configurable: true});
+        document.dispatchEvent(new Event("visibilitychange"));
+    }"""
+    for _ in range(4):
+        page.evaluate(show, True)
+        page.wait_for_timeout(100)
+        before = len(opened)
+        page.evaluate(show, False)
+        page.evaluate("() => fetch('/api/tags').then((r) => r.text())")
+        until(page, lambda count=before: len(opened) > count, 4)
