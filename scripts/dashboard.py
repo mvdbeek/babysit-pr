@@ -60,6 +60,11 @@ from pr_ci_logs import BackgroundLogs
 from pr_overview import Overview
 from pr_workspaces import SUBTASK_WAIT, Workspaces, collie_url
 
+try:
+    from compression import zstd  # type: ignore[import-not-found,unused-ignore]
+except ImportError:  # Before Python 3.14
+    zstd = None
+
 ASSETS = Path(__file__).resolve().parent.parent / "assets" / "dashboard"
 LOGS = {"agent": "agent.log", "guardian": "guardian.log", "result": "result.json"}
 # Responses worth compressing: the polled JSON is large and repetitive, images are not.
@@ -74,6 +79,7 @@ COMPRESSIBLE = {
 }
 COMPRESS_MIN = 1024
 COMPRESS_LEVEL = 5
+ZSTD_LEVEL = 9
 # Bodies go out in chunks, so the socket timeout bounds a stall rather than a slow link.
 WRITE_CHUNK = 256 * 1024
 # A refused request's body up to this size is read and dropped to keep its connection.
@@ -392,6 +398,17 @@ def static_asset(filename, content_type):
 
 def accepts_gzip(header):
     """Whether Accept-Encoding allows gzip; an explicit gzip entry overrides `*`."""
+    qualities = accepted_encodings(header)
+    return qualities.get("gzip", qualities.get("x-gzip", qualities.get("*", 0.0))) > 0
+
+
+def accepts_zstd(header):
+    """Whether zstd can be sent: smaller than gzip, and quicker. Only when it is named."""
+    return zstd is not None and accepted_encodings(header).get("zstd", 0.0) > 0
+
+
+def accepted_encodings(header):
+    """The quality Accept-Encoding gives each encoding it names."""
     qualities = {}
     for part in (header or "").split(","):
         name, _, params = part.partition(";")
@@ -404,8 +421,7 @@ def accepts_gzip(header):
                 except ValueError:
                     quality = 0.0
         qualities[name.strip().lower()] = quality
-    gzip_quality = qualities.get("gzip", qualities.get("x-gzip", qualities.get("*", 0.0)))
-    return gzip_quality > 0
+    return qualities
 
 
 def etag_matches(header, etag):
@@ -520,6 +536,35 @@ def status(home):
     return result
 
 
+# How a page's token of ended watches starts when it reads their comments on demand.
+BRIEF = "brief-"
+
+
+def without_ended_feedback(job):
+    """An ended watch without the comments it had pending, now and before each action.
+
+    They were most of the first answer a page waits for. The page reads them with the CI
+    details (/api/watch) when the watch is opened.
+    """
+    return {
+        **job,
+        "feedback": [],
+        "feedback_token": None,
+        "feedback_omitted": True,
+        "notification_actions": [
+            {
+                **action,
+                **{
+                    side: {key: value for key, value in action[side].items() if key != "feedback"}
+                    for side in ("before", "after")
+                    if isinstance(action.get(side), dict)
+                },
+            }
+            for action in job["notification_actions"]
+        ],
+    }
+
+
 def without_known_ended(value, known):
     """A ``status`` answer that names its ended watches by a token (``ended``), and leaves
     them out when ``known``, the token of those the page already holds, is the same.
@@ -528,8 +573,16 @@ def without_known_ended(value, known):
     """
     if value["error"]:
         return value
+    # A page opened before this was left out would take it for a change, so it is asked for.
+    brief = (known or "").startswith(BRIEF)
+    if brief:
+        value["jobs"] = [
+            without_ended_feedback(job) if job.get("details_omitted") else job
+            for job in value["jobs"]
+        ]
     ended = [job for job in value["jobs"] if job.get("details_omitted")]
-    value["ended"] = hashlib.sha256(json.dumps(ended).encode()).hexdigest()[:32]
+    digest = hashlib.sha256(json.dumps(ended).encode()).hexdigest()[:32]
+    value["ended"] = BRIEF + digest if brief else digest
     if known == value["ended"]:
         value["jobs"] = [job for job in value["jobs"] if not job.get("details_omitted")]
         value["ended_unchanged"] = True
@@ -917,7 +970,10 @@ class Handler(BaseHTTPRequestHandler):
         vary = []
         if compressible(content_type) and len(body) >= COMPRESS_MIN:
             vary.append("Accept-Encoding")
-            if code != 304 and accepts_gzip(self.headers.get("Accept-Encoding")):
+            accepted = self.headers.get("Accept-Encoding")
+            if code != 304 and compressed is None and accepts_zstd(accepted):
+                body, encoding = zstd.compress(body, level=ZSTD_LEVEL), "zstd"
+            elif code != 304 and accepts_gzip(accepted):
                 if compressed is None:
                     compressed = gzip.compress(body, compresslevel=COMPRESS_LEVEL, mtime=0)
                 body, encoding = compressed, "gzip"

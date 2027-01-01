@@ -113,6 +113,19 @@ def test_ended_watches_stay_listed_while_polls_leave_them_out(page: Page, dashbo
     expect(ended).to_be_visible()
 
 
+def test_an_ended_watchs_comments_load_when_it_is_shown(page: Page, watches) -> None:
+    comment = {"kind": "review", "id": "9", "author": "ada", "body": "Please fix", "url": None}
+    watches["full"].update(feedback=[comment], pending_reviews=1)
+    watches["jobs"]["closed"].update(feedback=[], feedback_omitted=True, pending_reviews=1)
+    polls(page, 1)
+    page.get_by_role("button", name="test/merged, feature,", exact=False).wait_for()
+    select(page, "test/merged")
+    section = page.locator("#detail .feedback-section")
+    expect(section).to_contain_text("Pending feedback (1)")
+    expect(section).to_contain_text("Please fix")
+    assert watches["asked"] == [{"id": ["closed"]}]
+
+
 def test_ended_watch_loads_ci_details_once_when_shown(page: Page, watches) -> None:
     watches["state"]["hold"] = True
     select(page, "test/merged")

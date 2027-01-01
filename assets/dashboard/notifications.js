@@ -59,6 +59,11 @@
       if (Array.isArray(feedback) && feedback.some((item) => object(item) && "body" in item))
         old.values.feedback = JSON.stringify(feedbackDigests(feedback));
     }
+    // What the server left out is not known to have changed: the last known value stays.
+    for (const field of sample.omitted || []) {
+      if (old && Object.hasOwn(old.values, field)) values[field] = old.values[field];
+      else delete values[field];
+    }
     const fields = new Set(
       // A field added after the baseline was stored reads as null, not as a change.
       Object.keys(values).filter(
@@ -68,6 +73,8 @@
     if (source === "prs" && !["SUCCESS", "FAILURE", "ERROR"].includes(sample.values.ci))
       fields.delete("ci");
     if (source === "watcher") {
+      // Never known before, as the watch had ended when it was first seen.
+      if (old && !Object.hasOwn(old.values, "feedback")) fields.delete("feedback");
       if (sample.values.status === "running") {
         fields.delete("attempts");
         fields.delete("status");
@@ -598,6 +605,7 @@
           after: digested(action.after),
         })),
         feedbackAuthors: job.feedback,
+        omitted: job.feedback_omitted ? ["feedback"] : [],
         values: {
           status: job.status,
           summary: job.summary,

@@ -141,6 +141,26 @@ def test_ended_watches_omit_ci_details_from_the_poll_but_keep_their_result(tmp_p
     changed = json.loads(ask(conn, "GET", "/api/status", headers=known)[2])
     assert {item["id"] for item in changed["jobs"]} == set(jobs)
     assert changed["ended"] != first["ended"] and "ended_unchanged" not in changed
+    # Their comments are left out only for a page that knows to read them on demand.
+    comment = {"kind": "review", "id": "9", "author": "a", "body": "Please fix"}
+    moved = {"before": {"status": "watching", "feedback": [comment]}, "after": {}, "at": 1.0}
+    extra = {"pending_reviews": [comment], "notification_actions": [moved]}
+    queue(tmp_path, [{**job(3, "stopped", checks(3)), **extra}])
+
+    def stopped(token):
+        answer = ask(conn, "GET", "/api/status", headers={"X-Babysit-Ended": token})[2]
+        value = json.loads(answer)
+        return value, next(item for item in value["jobs"] if item["id"] == "job-3")
+
+    _, whole = stopped(changed["ended"])
+    assert whole["feedback"] == [comment] and whole["notification_actions"] == [moved]
+    value, brief = stopped("brief-")
+    assert brief["feedback"] == [] and brief["feedback_omitted"] and brief["pending_reviews"] == 1
+    assert brief["notification_actions"] == [{**moved, "before": {"status": "watching"}}]
+    again = ask(conn, "GET", "/api/status", headers={"X-Babysit-Ended": value["ended"]})[2]
+    assert json.loads(again)["ended_unchanged"] is True
+    full = json.loads(ask(conn, "GET", "/api/watch?id=job-3")[2])["job"]
+    assert full["feedback"] == [comment]
     for path in ("/api/watch?id=missing", "/api/watch"):
         code, _, body = ask(conn, "GET", path)
         assert (code, json.loads(body)) == (404, {"error": "Unknown watch"})
