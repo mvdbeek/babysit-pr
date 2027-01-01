@@ -829,6 +829,8 @@ skip `FETCH_HEAD`, which Git would otherwise write through a planted symbolic li
   daemon settings. Per-attempt files under `runs/ATTEMPT/`: `agent.log`,
   `guardian.log`, `prompt.txt`, `reply.json`, `result.json`. `queue.sqlite` is durable
   state. These may contain private content and are created with private modes.
+- The dashboard notes each request slower than a second on its standard error, with the
+  time it took and the CPU time of its own; little CPU means that it waited.
 - No desktop/chat notifications or automatic log pruning are configured.
 
 ## Upstream provenance

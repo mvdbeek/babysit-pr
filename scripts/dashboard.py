@@ -76,6 +76,12 @@ COMPRESS_LEVEL = 5
 WRITE_CHUNK = 256 * 1024
 # A refused request's body up to this size is read and dropped to keep its connection.
 DRAIN_MAX = 256 * 1024
+# A request slower than this many seconds is noted in the dashboard log.
+SLOW_REQUEST = 1.0
+# Seconds a busy thread keeps the interpreter lock while others wait (Python's default is
+# 0.005). A request waits this long after each of its file operations, so one that reads
+# hundreds of files beside a busy thread took many seconds.
+SWITCH_INTERVAL = 0.0005
 # A queue write within this long of a read may share its timestamp: never cached.
 RACY_NS = 1_000_000_000
 _jobs_lock = threading.Lock()
@@ -884,6 +890,23 @@ class Handler(BaseHTTPRequestHandler):
 
     def guarded(self, handler):
         """Answer every request: an unexpected error is logged and becomes a 500."""
+        started, cpu = time.monotonic(), time.thread_time()
+        try:
+            self.answer(handler)
+        finally:
+            elapsed = time.monotonic() - started
+            if elapsed >= SLOW_REQUEST:
+                # Little CPU time of its own means it waited: for the interpreter lock, a
+                # process, or the client. The query may hold what someone typed: left out.
+                print(
+                    f"{time.strftime('%Y-%m-%d %H:%M:%S')} slow request: {self.command} "
+                    f"{self.path.partition('?')[0][:200]!a} took {elapsed:.1f}s "
+                    f"({time.thread_time() - cpu:.1f}s CPU)",
+                    file=sys.stderr,
+                    flush=True,
+                )
+
+    def answer(self, handler):
         self.started = False
         length = self.headers.get("Content-Length")
         try:
@@ -2287,7 +2310,7 @@ class Handler(BaseHTTPRequestHandler):
                     answer = self.server.workspaces.repository(query["repo"][0])
                 elif self.server.workspaces:
                     answer = self.server.workspaces.local_repositories(
-                        query.get("all", [""])[0] == "1"
+                        query.get("all", [""])[0] == "1", cached=True
                     )
                 else:
                     answer = {"repos": [], "idle": 0}
@@ -2449,6 +2472,7 @@ def serve(
     oidc_config=None,
 ):
     """Run the dashboard; the exit status asks launchd for a restart, or not."""
+    sys.setswitchinterval(SWITCH_INTERVAL)
     auth_home = auth_home or dashboard_auth.DEFAULT_HOME
     # Before anything starts: enforce with a broken configuration must not serve.
     auth = dashboard_auth.load(auth_mode, auth_home, oidc_config)

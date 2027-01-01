@@ -871,6 +871,8 @@ class Workspaces:
         }
         self.next_poll = 0.0
         self.refreshing = False
+        # The last scan of the source directory's clones, for lists that need not wait.
+        self.found_clones: list[tuple] | None = None
         self.pruned_at = 0.0
         self.history_pruned_at = 0.0
         # The checkouts noted for viewed workspaces, so polls do not write them again.
@@ -1113,6 +1115,9 @@ class Workspaces:
         finally:
             with self.lock:
                 self.refreshing = False
+        # Beside the inventory, so New task lists the clones without waiting for a scan.
+        with contextlib.suppress(OSError):
+            self.scan_clones()
 
     def association(self, pr, item, saved=None):
         """Record a verified checkout for a target; ``saved`` is its stored record, if read."""
@@ -1875,7 +1880,29 @@ class Workspaces:
 
     # -- tasks started from scratch --
 
-    def local_repositories(self, everything=False):
+    def scan_clones(self):
+        """Each clone under the source directory: (last activity, path, remotes).
+
+        Every file operation releases the interpreter lock, and with a busy thread each
+        may wait a whole switch interval to get it back: hundreds of clones then take
+        seconds instead of milliseconds. So paths are resolved only where they are links.
+        """
+        found = []
+        if self.src.is_dir():
+            src = self.src.resolve()
+            with os.scandir(src) as entries:
+                for entry in entries:
+                    git_dir = src / entry.name / ".git"
+                    if not entry.is_dir() or not git_dir.is_dir():
+                        continue
+                    root = src / entry.name
+                    if entry.is_symlink():
+                        root = root.resolve()
+                    found.append((last_activity(git_dir), root, file_remotes(git_dir)))
+        self.found_clones = found
+        return found
+
+    def local_repositories(self, everything=False, cached=False):
         """Clones under the source directory with the GitHub repositories they track.
 
         The inventory only scans clones of repositories with tracked PRs or issues; a new
@@ -1885,10 +1912,14 @@ class Workspaces:
         and origin repositories, upstream first since an issue usually belongs in the
         repository a fork tracks; remotes added to fetch other people's forks are left
         out, unless a clone has neither.
+
+        ``cached`` answers from the last scan, if there was one. It is for lists on
+        screen, which ``refresh`` keeps current; a request is checked against a new scan.
         """
         found: list[dict] = []
-        if not self.src.is_dir():
-            return {"repos": found, "idle": 0}
+        scanned = self.found_clones if cached else None
+        if scanned is None:
+            scanned = self.scan_clones()
         with self.db() as db:
             used = {path for (path,) in db.execute("SELECT path FROM clones")}
         used.update(
@@ -1899,16 +1930,11 @@ class Workspaces:
         recent = time.time() - RECENT_CLONE_SECONDS
         clones = []
         idle = 0
-        for root in self.src.iterdir():
-            git_dir = root / ".git"
-            if not git_dir.is_dir():
-                continue
-            root = root.resolve()
-            active = last_activity(git_dir)
+        for active, root, remotes in scanned:
             if not everything and active < recent and str(root) not in used:
                 idle += 1
                 continue
-            clones.append((active, root, file_remotes(git_dir)))
+            clones.append((active, root, remotes))
         clones.sort(key=lambda clone: (-clone[0], str(clone[1])))
         for active, root, remotes in clones:
             main = {name: slug for name, slug in remotes.items() if name in {"upstream", "origin"}}

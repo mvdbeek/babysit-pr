@@ -70,6 +70,36 @@ def test_local_repositories_list_recent_clones_first_and_upstream_first(local): 
     assert [r["repo"] for r in manager.local_repositories()["repos"]][-1] == "old/repo"
 
 
+def test_a_cached_listing_is_renewed_by_every_scan(local):  # noqa: F811
+    manager, _, git, _, _ = local
+
+    def cached():
+        return [r["repo"] for r in manager.local_repositories(cached=True)["repos"]]
+
+    def clone(name):
+        git("clone", "-q", str(manager.src / "repo"), str(manager.src / name))
+        git("remote", "set-url", "origin", f"https://github.com/new/{name}", cwd=manager.src / name)
+
+    assert cached() == ["base/repo"]  # Nothing scanned yet: it scans.
+    clone("one")
+    assert cached() == ["base/repo"]
+    # A request is checked against the clones there now, and the next list has them too.
+    assert manager.repository("new/one")["clones"]
+    assert sorted(cached()) == ["base/repo", "new/one"]
+    # The poll that keeps the inventory current renews it as well.
+    clone("two")
+    manager.refresh()
+    assert sorted(cached()) == ["base/repo", "new/one", "new/two"]
+
+
+def test_a_linked_clone_is_listed_where_it_is(local, tmp_path):  # noqa: F811
+    manager, _, _, _, _ = local
+    (manager.src / "repo").rename(tmp_path / "elsewhere")
+    (manager.src / "repo").symlink_to(tmp_path / "elsewhere")
+    (listed,) = manager.local_repositories()["repos"]
+    assert listed["clone"] == str((tmp_path / "elsewhere").resolve())
+
+
 def test_scratch_task_branches_from_its_base_and_starts_the_agent(local):  # noqa: F811
     manager, _, git, state, _ = local
     calls = helper_calls(manager)
