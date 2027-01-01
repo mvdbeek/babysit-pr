@@ -450,7 +450,7 @@ def test_a_worker_entry_round_trips(page, dashboard_site, tray_routes):
     # Its composer reaches the worker, without the quit and attachments kept here.
     expect(page.locator("#ws-message-quit-label")).to_be_hidden()
     expect(chips(page)).to_have_count(0)
-    assert tray_routes[-1] == {"key": "m:chonk:/srv/w5", "session": "s-old"}
+    assert tray_routes[-1] == {"key": "m:chonk:/srv/w5", "session": "s-old", "kept": "1"}
     viewer.get_by_role("button", name="Minimize workspace viewer").click()
     stored = json.loads(page.evaluate("localStorage.getItem('ws-viewer-tray')"))
     assert stored[0]["entry"] == parked["entry"] and stored[0]["id"] == parked["id"]

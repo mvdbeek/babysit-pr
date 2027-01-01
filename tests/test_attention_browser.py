@@ -386,6 +386,25 @@ def test_a_requested_review_also_offers_the_agent_that_is_not_the_main_reviewer(
     assert requests[-1]["agent"] == "claude"
 
 
+def test_settings_that_arrive_after_the_feed_name_the_reviewers(
+    page: Page, dashboard_site, workspace_routes
+) -> None:
+    url, home = dashboard_site
+    workspace_routes[0]["matches"] = []
+    (home / "dashboard-settings.json").write_text(json.dumps({"reviewer": "claude"}))
+    reasons = [("review_requested", "Your review is requested")]
+    requested = feed_with([item("https://github.com/test/alpha/pull/8", "review", reasons)])
+    page.route("**/api/attention*", lambda route: route.fulfill(json=requested))
+    held: list = []
+    page.route("**/api/settings", lambda route: held.append(route))
+    page.goto(url + "/#attention")
+    card = page.locator(".attention-item").first
+    expect(card.get_by_role("button", name="Review with Claude")).to_be_visible()
+    for route in held:
+        route.continue_()
+    expect(card.get_by_role("button", name="Review with Codex")).to_be_visible()
+
+
 def test_the_main_reviewer_in_settings_is_the_one_a_card_starts(
     page: Page, dashboard_site, workspace_routes
 ) -> None:

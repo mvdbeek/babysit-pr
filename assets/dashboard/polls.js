@@ -170,7 +170,9 @@
     const known = fast ? null : followed(input, headers);
     if (known !== null)
       return new Response(known, { headers: { "Content-Type": "application/json" } });
-    const held = answers.get(input);
+    // A transcript's kept page and the whole one after it are versions of one answer.
+    const name = input.replace(/&kept=1$/, "");
+    const held = answers.get(name);
     headers.set("X-Babysit-Base", held?.version ?? "none");
     const response = await original(input, { ...init, headers });
     // An address asked to refresh counts as an action.
@@ -182,11 +184,11 @@
     if (base) {
       text = base === held?.version ? rebuild(held.text, JSON.parse(text)) : "";
       if (text.length !== Number(response.headers.get("X-Babysit-Length"))) {
-        answers.delete(input);
+        answers.delete(name);
         return original(input, init); // Never shown half rebuilt: asked for whole.
       }
     }
-    keep(input, { version, text });
+    keep(name, { version, text });
     follow();
     return new Response(text, { status: response.status, headers: response.headers });
   };

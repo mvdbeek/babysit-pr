@@ -1704,6 +1704,44 @@ def remote_transcript(
     )
 
 
+def last_checkout(machine, workspace_id):
+    """The checkout a worker's workspace was last seen on, however long ago, or None."""
+    with _lock:
+        cached = _checkouts.get((machine.id, workspace_id))
+    return cached[1] if cached else None
+
+
+def kept_page(machine, path, session=None):
+    """The newest page of a worker's transcript as it was last read, without asking the
+    worker: shown while ``remote_transcript``, which takes several round trips, reads on.
+
+    None when nothing was kept of the ``session``, or of any. ``kept`` marks the answer:
+    there may be newer entries, or a newer session.
+    """
+    listed = with_kept([], machine.id, path)
+    chosen = next(
+        (
+            s
+            for s in listed
+            if (s["id"] == session if session else not remote_probe.subagent_transcript(s["_file"]))
+        ),
+        None,
+    )
+    if chosen is None:
+        return None
+    try:
+        page = transcript_page(
+            listed, lambda file: (machine.id, file), None, chosen["id"], None, None, None
+        )
+    except ValueError:
+        return None  # Pruned meanwhile.
+    if not page["entries"]:
+        return None
+    for row in [*page["sessions"], page["session"]]:
+        row.pop("archived", None)  # Not known to be gone: the worker was not asked.
+    return {**page, "kept": True}
+
+
 def elsewhere(running, find):
     """Finds a session no checkout listing has, if an agent in the workspace runs it."""
     if running is None:

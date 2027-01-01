@@ -719,6 +719,39 @@ def test_views_resolve_worker_rows_and_ids_on_the_server(worker, dashboard_site,
     assert status == 200 and value["untracked"] == ["local.txt"]
 
 
+def test_a_workers_kept_transcript_is_answered_without_asking_it(worker, dashboard_site):
+    port, remote = dashboard_site
+    views = [f"key={quote(remote['key'], safe='')}", "workspace=mini%2Fw1"]
+    chosen = f"&session={CLAUDE_SID}"
+    # Nothing is kept yet: read there, as without `kept`.
+    for view in views:
+        status, value = request(port, f"/api/workspace-transcript?{view}{chosen}&kept=1")
+        assert status == 200 and entries(value) == ["Fix it", "Done"]
+    with worker.claude.open("a") as file:
+        file.write(jsonl(claude_turn("user", worker.checkout, "More")))
+    with wv._lock:  # However long ago the workspace and its sessions were listed.
+        wv._sessions.clear()
+        for key, (_, *rest) in list(wv._checkouts.items()):
+            wv._checkouts[key] = (-1e9, *rest)
+    request(port, f"/api/workspace-agents?{views[1]}")
+    with wv._lock:
+        wv._sessions.clear()
+    before = ssh_calls(worker)
+    for view in views:
+        status, value = request(port, f"/api/workspace-transcript?{view}{chosen}&kept=1")
+        assert status == 200 and value["kept"] and entries(value) == ["Fix it", "Done"]
+        assert not any("archived" in row for row in [value["session"], *value["sessions"]])
+    assert ssh_calls(worker) == before
+    # What is newer comes from the worker; other pages, or an unknown session, do too.
+    status, value = request(port, f"/api/workspace-transcript?{views[0]}{chosen}&after=2")
+    assert entries(value) == ["More"] and "kept" not in value
+    status, value = request(port, f"/api/workspace-transcript?{views[0]}&after=2&kept=1")
+    assert status == 400 and "newest page" in value["error"]
+    unknown = str(uuid.UUID(int=99))
+    status, value = request(port, f"/api/workspace-transcript?{views[0]}&session={unknown}&kept=1")
+    assert status == 400 and "not recorded" in value["error"]
+
+
 def test_the_archive_is_given_each_enabled_workers_worktree_rows(worker, monkeypatch):
     def listed(key, **fields):
         return {"key": key, "path": key.split(":", 2)[-1], "missing": False, **fields}
@@ -796,6 +829,208 @@ def test_a_worker_row_opens_its_diff_transcript_and_composer(page, worker, dashb
     expect(viewer.locator("#ws-message")).to_be_visible()
     expect(viewer.locator("#ws-message-quit-label")).to_be_visible()
     assert not errors
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("newer", ["entry", "session"])
+def test_a_workers_kept_transcript_shows_while_newer_entries_are_read(
+    page, worker, dashboard_site, monkeypatch, newer
+):
+    port, remote = dashboard_site
+    key = quote(remote["key"], safe="")
+    for session in (CLAUDE_SID, CODEX_SID):
+        request(port, f"/api/workspace-transcript?key={key}&session={session}")
+    if newer == "entry":
+        listed = codex_file(worker.host, worker.checkout / "sub", CODEX_SID, "Codex task")
+        with listed.open("a") as file:
+            message = {"type": "user_message", "message": "Newest"}
+            file.write(jsonl({"type": "event_msg", "payload": message}))
+    else:
+        fresh = claude_file(worker.host, worker.checkout, str(uuid.UUID(int=7)))
+        fresh.write_text(jsonl(claude_turn("user", worker.checkout, "Newest")))
+    with wv._lock:
+        wv._sessions.clear()
+    asked, answer = threading.Event(), threading.Event()
+    read_there = wv.remote_transcript
+
+    def slow(*args, **kwargs):
+        asked.set()
+        assert answer.wait(20)
+        return read_there(*args, **kwargs)
+
+    monkeypatch.setattr(wv, "remote_transcript", slow)
+    page.goto(f"http://127.0.0.1:{port}/#workspaces")
+    line = page.locator("#ws-list tr").filter(has=page.get_by_text("feature", exact=True))
+    line.get_by_role("button", name="Transcript", exact=True).click()
+    content = page.locator("#ws-viewer-content")
+    expect(content.locator(".ws-transcript")).to_be_visible()
+    expect(page.locator("#ws-viewer-meta")).to_contain_text("checking for newer messages")
+    assert asked.wait(5)
+    expect(content).not_to_contain_text("Newest")
+    answer.set()
+    expect(content).to_contain_text("Newest")
+    expect(page.locator("#ws-viewer-meta")).not_to_contain_text("checking")
+    expect(content.get_by_text("Newest", exact=True)).to_have_count(1)
+    expect(page.locator("#ws-viewer-error")).to_have_text("")
+
+
+def kept_then(page, port):
+    """Open the worker row's transcript in the Workspaces tab."""
+    page.goto(f"http://127.0.0.1:{port}/#workspaces")
+    line = page.locator("#ws-list tr").filter(has=page.get_by_text("feature", exact=True))
+    line.get_by_role("button", name="Transcript", exact=True).click()
+    return page.locator("#ws-viewer-content")
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("how", ["fails", "refresh"])
+def test_a_kept_session_never_stands_in_for_a_newer_one(
+    page, worker, dashboard_site, monkeypatch, how
+):
+    port, remote = dashboard_site
+    key = quote(remote["key"], safe="")
+    for session in (CLAUDE_SID, CODEX_SID):
+        request(port, f"/api/workspace-transcript?key={key}&session={session}")
+    fresh = claude_file(worker.host, worker.checkout, str(uuid.UUID(int=7)))
+    fresh.write_text(jsonl(claude_turn("user", worker.checkout, "Newest")))
+    with wv._lock:
+        wv._sessions.clear()
+    answer, calls, read_there = threading.Event(), [], wv.remote_transcript
+
+    def slow(*args, **kwargs):
+        calls.append(args)
+        if len(calls) == 1:
+            assert answer.wait(20)
+            if how == "fails":
+                raise ValueError("Mac mini did not answer")
+        return read_there(*args, **kwargs)
+
+    monkeypatch.setattr(wv, "remote_transcript", slow)
+    content = kept_then(page, port)
+    expect(page.locator("#ws-viewer-meta")).to_contain_text("checking for newer messages")
+    if how == "refresh":
+        page.locator("#ws-viewer-controls").get_by_role("button", name="Refresh").click()
+        expect(content).to_contain_text("Newest")
+    answer.set()
+    if how == "fails":
+        expect(page.locator("#ws-viewer-error")).to_contain_text("did not answer")
+        expect(content.locator(".ws-transcript")).to_be_visible()
+    # The next poll looks for the newest again, and the menu lists it with the others.
+    expect(content).to_contain_text("Newest", timeout=15000)
+    expect(page.get_by_label("Session", exact=True).locator("option")).to_have_count(3)
+    expect(page.locator("#ws-viewer-error")).to_have_text("")
+
+
+@pytest.mark.browser
+def test_what_changed_far_back_since_a_page_was_kept_is_shown(page, worker, dashboard_site):
+    port, remote = dashboard_site
+    key = quote(remote["key"], safe="")
+
+    def turn(role, block):
+        message = {"role": role, "content": [block]}
+        return {"type": role, "cwd": str(worker.checkout), "message": message}
+
+    def call(n):
+        tool = {"type": "tool_use", "id": f"t{n}", "name": "Bash", "input": {"command": f"run {n}"}}
+        return turn("assistant", tool)
+
+    def result(n):
+        return turn("user", {"type": "tool_result", "tool_use_id": f"t{n}", "content": f"OUT{n}."})
+
+    worker.claude.write_text(
+        jsonl(claude_turn("user", worker.checkout, "Go"), *map(call, range(30)))
+    )
+    later = time.time() + 5
+    os.utime(worker.claude, (later, later))
+    # Only this session is kept; the worker lists another.
+    request(port, f"/api/workspace-transcript?key={key}&session={CLAUDE_SID}")
+    with worker.claude.open("a") as file:
+        file.write(jsonl(*map(result, range(30))))
+    os.utime(worker.claude, (later, later))
+    with wv._lock:
+        wv._sessions.clear()
+    answers = []
+    page.on("response", lambda r: "workspace-transcript" in r.url and answers.append(r))
+    content = kept_then(page, port)
+    expect(page.get_by_label("Session", exact=True).locator("option")).to_have_count(2)
+    text = content.evaluate("element => element.textContent")
+    assert all(f"OUT{n}." in text for n in range(30))
+    kept, whole = answers[:2]
+    assert kept.url.endswith("&kept=1") and whole.url == kept.url.removesuffix("&kept=1")
+    # Only what changed was sent.
+    assert whole.headers["x-babysit-delta"] == kept.headers["x-babysit-version"]
+
+
+@pytest.mark.browser
+def test_what_the_reader_did_on_a_kept_page_stays(page, worker, dashboard_site, monkeypatch):
+    """An answer being typed, an opened tool group, a search and the place read up to, also
+    when the viewer is minimized before the worker has answered."""
+    port, remote = dashboard_site
+    key = quote(remote["key"], safe="")
+
+    def call(n, name, **value):
+        tool = {"type": "tool_use", "id": f"t{n}", "name": name, "input": value}
+        message = {"role": "assistant", "content": [tool]}
+        return {"type": "assistant", "cwd": str(worker.checkout), "message": message}
+
+    options = [{"label": "Red", "description": "r"}, {"label": "Blue", "description": "b"}]
+    question = {"question": "Which?", "header": "Colour", "options": options}
+    worker.claude.write_text(
+        jsonl(
+            *(claude_turn("user", worker.checkout, f"Message {n}.") for n in range(60)),
+            *(call(n, "Bash", command=f"run {n}") for n in range(5)),
+            call(9, "AskUserQuestion", questions=[question]),
+        )
+    )
+    later = time.time() + 5
+    os.utime(worker.claude, (later, later))
+    request(port, f"/api/workspace-transcript?key={key}&session={CLAUDE_SID}")
+    result = {"type": "tool_result", "tool_use_id": "t1", "content": "Arrived since"}
+    with worker.claude.open("a") as file:
+        message = {"role": "user", "content": [result]}
+        file.write(jsonl({"type": "user", "cwd": str(worker.checkout), "message": message}))
+    os.utime(worker.claude, (later, later))
+    with wv._lock:
+        wv._sessions.clear()
+    agent = {"pane": "w1:p1", "agent": "claude", "status": "blocked", "session": CLAUDE_SID}
+    agents = {
+        "agents": [{**agent, "title": "Task"}],
+        "sessions": [],
+        "path": str(worker.checkout),
+        "workspace": "mini/w1",
+        "url": None,
+        "machine": "mini",
+        "machine_label": "Mac mini",
+    }
+    page.route("**/api/workspace-agents?*", lambda route: route.fulfill(json=agents))
+    answer, read_there = threading.Event(), wv.remote_transcript
+    monkeypatch.setattr(
+        wv, "remote_transcript", lambda *a, **k: answer.wait(20) and read_there(*a, **k)
+    )
+    content, meta = kept_then(page, port), page.locator("#ws-viewer-meta")
+    group = content.locator(".ws-tool-group")
+    group.locator("> summary").click()
+    page.get_by_label("Search this checkout's transcripts").fill("needle")
+    typed = content.locator("form.ws-answer input[type=text]")
+    typed.fill("my long answer")
+    answer.set()
+    expect(meta).not_to_contain_text("checking")
+    expect(typed).to_have_value("my long answer")
+    expect(typed).to_be_focused()
+    expect(page.get_by_label("Search this checkout's transcripts")).to_have_value("needle")
+    assert group.evaluate("element => element.open")
+    expect(group).to_contain_text("Arrived since")
+    # Read up in a kept page, then minimized: restored to the same place.
+    answer.clear()
+    page.locator("#ws-viewer-controls").get_by_role("button", name="Refresh").click()
+    expect(meta).to_contain_text("checking")
+    target = content.get_by_text("Message 20.", exact=True)
+    target.evaluate("element => element.scrollIntoView({block: 'center'})")
+    page.get_by_role("button", name="Minimize workspace viewer").click()
+    answer.set()
+    page.locator(".ws-tray-restore").click()
+    expect(meta).not_to_contain_text("checking")
+    expect(target).to_be_in_viewport()
 
 
 # Hostile workers and session stores ----------------------------------------------

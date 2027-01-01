@@ -438,7 +438,9 @@
     byId("attention-status").textContent = status();
     const items = feed?.items || [];
     const waiting = feed?.waiting || [];
-    const key = JSON.stringify([items, waiting, [...triaging]]);
+    // The review buttons name the reviewers from Settings, which may arrive after the feed.
+    const reviewers = [window.dashboardSettings?.reviewer(), window.dashboardSettings?.other()];
+    const key = JSON.stringify([items, waiting, [...triaging], reviewers]);
     if (key === renderedKey) {
       for (const when of byId("attention-groups").querySelectorAll("time[data-since]"))
         when.textContent = relative(Number(when.dataset.since));

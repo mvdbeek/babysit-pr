@@ -309,6 +309,10 @@
         state.query = null;
       });
   }
+  // Whether an entry's checkout is on a worker: its workspace, or its row, names one.
+  function onWorker(entry) {
+    return Boolean(entry.workspace?.includes("/") || entry.key?.startsWith("m:"));
+  }
   async function loadViewer(options = {}) {
     const current = viewer;
     if (!current) return;
@@ -366,25 +370,46 @@
         // A search hit opens its session around the entry found.
         const jump = current.jump;
         current.jump = null;
-        // Pictures are shown from the share, so whether there is one comes first.
-        const [data] = await Promise.all([
+        const read = (params) =>
           getJSON(
             "/api/workspace-transcript",
-            {
-              ...where(current.entry),
-              session: current.session,
-              before: options.before,
-              after: options.after,
-              later: options.later,
-              around: jump ?? undefined,
-            },
+            { ...where(current.entry), session: current.session, ...params },
             signal,
-          ),
+          );
+        // Reading on a worker takes seconds: what the dashboard kept of it shows first.
+        const first = !current.data && !Object.keys(options).length && (jump ?? null) === null;
+        // Pictures are shown from the share, so whether there is one comes first.
+        let [data] = await Promise.all([
+          // A kept page is only ever followed by the whole newest one, never added to: its
+          // entries may be numbered otherwise by now, or be another session's.
+          current.data?.kept
+            ? read({})
+            : read({
+                before: options.before,
+                after: options.after,
+                later: options.later,
+                around: jump ?? undefined,
+                kept: first && onWorker(current.entry) ? 1 : undefined,
+              }),
           artefacts.offer(),
         ]);
         if (token !== viewerRequest || viewer !== current) return;
+        if (data.kept) {
+          // `current.session` stays as it was chosen: a newer one may have started.
+          current.data = data;
+          renderTranscript(data, true);
+          byId("ws-viewer-meta").textContent += " · checking for newer messages…";
+          // Whole, but sent as what changed since the kept page (polls.js).
+          data = await read({});
+          if (token !== viewerRequest || viewer !== current) return;
+        }
         current.session = data.session ? data.session.id : null;
-        if (options.after !== undefined && current.data && data.start === options.after) {
+        if (current.data?.kept) {
+          replaceKept(data);
+          // What was asked for while the kept page showed is read on from the new one.
+          if (options.before !== undefined && data.start > (data.first || 0))
+            void loadViewer({ before: data.start });
+        } else if (options.after !== undefined && current.data && data.start === options.after) {
           mergeTranscript(data);
         } else if (options.before !== undefined && current.data) {
           prependTranscript(data);
@@ -853,7 +878,7 @@
     if (item.tagName === "DETAILS") item.open = true;
     item.scrollIntoView({ block: "center" });
   }
-  function renderTranscript(data, follow) {
+  function renderTranscript(data, follow, nodes = []) {
     const controls = byId("ws-viewer-controls");
     controls.replaceChildren();
     if (data.sessions.length) {
@@ -884,13 +909,57 @@
     // Entries before `first` are no longer kept by the server.
     if (data.start > (data.first || 0)) content.append(earlierButton(data));
     const list = node("div", undefined, "ws-transcript");
-    viewer.nodes = data.entries.map((entry) => transcriptEntry(entry, agentName(data)));
+    viewer.nodes = data.entries.map(
+      (entry, index) => nodes[index] || transcriptEntry(entry, agentName(data)),
+    );
     content.append(list);
     groupTools();
     // A page opened at a search hit can read on towards the newest entries.
     if (data.start + data.entries.length < data.total) content.append(laterButton(data));
     syncInteraction();
     if (follow) byId("ws-viewer").scrollTop = byId("ws-viewer").scrollHeight;
+  }
+  // The worker's answer in place of the kept page. Entries that are the same keep their
+  // place on the page, so what the reader opened, typed or scrolled to stays.
+  function replaceKept(data) {
+    const shown = viewer.data;
+    const same = shown.session.id === data.session?.id;
+    const position = same ? readingPosition() : { end: true };
+    const focused = document.activeElement;
+    const search = byId("ws-viewer-controls").querySelector("input")?.value;
+    const nodes = same ? unchanged(shown, data) : [];
+    viewer.data = data;
+    renderTranscript(data, Boolean(position?.end), nodes);
+    const field = byId("ws-viewer-controls").querySelector("input");
+    if (field && search) field.value = search;
+    if (focused?.isConnected) focused.focus({ preventScroll: true });
+    else if (field && focused?.name === field.name && focused?.type === field.type)
+      field.focus({ preventScroll: true });
+    restorePosition(position);
+  }
+  // The nodes of `shown` that still show their entry of `data`, by its place in `data`. A
+  // tool's output that arrived since is added to its node, as a poll adds it.
+  function unchanged(shown, data) {
+    const text = (entry, without) =>
+      JSON.stringify({ ...entry, answeredHere: undefined, ...without });
+    const pending = { output: undefined, error: undefined, mcp: undefined };
+    const nodes = [];
+    for (let index = Math.max(shown.start, data.start); ; index++) {
+      const known = shown.entries[index - shown.start];
+      const entry = data.entries[index - data.start];
+      // Numbered otherwise from here on: read again from its start, say.
+      if (!known || !entry || known.role !== entry.role) return nodes;
+      const item = viewer.nodes[index - shown.start];
+      if (text(known) === text(entry)) data.entries[index - data.start] = known;
+      else if (
+        entry.role === "tool" &&
+        !entry.questions &&
+        text(known, pending) === text(entry, pending)
+      )
+        updateTool(item, entry);
+      else continue;
+      nodes[index - data.start] = item;
+    }
   }
   // The live question box depends on the transcript; it is redrawn only while it is the
   // agents' box being shown, not a message standing in for it.
@@ -3452,6 +3521,7 @@
       optional(item.base) &&
       optional(item.commit) &&
       optional(item.session) &&
+      optional(item.shown) &&
       optional(item.path) &&
       (item.position === undefined || typeof item.position === "object")
     );
@@ -3545,6 +3615,8 @@
       base,
       commit,
       session,
+      // Which session the position is in, when none was chosen and the newest is not known.
+      shown: viewer.data?.kept ? viewer.data.session.id : undefined,
       position: readingPosition(),
     };
     tray = [item, ...tray.filter((other) => other.id !== id)].slice(0, TRAY_LIMIT);
@@ -3675,7 +3747,7 @@
         ? current.scope === item.scope &&
           (!item.base || current.base === item.base) &&
           current.commit === (item.commit ?? null)
-        : current.session === item.session);
+        : (current.data?.session?.id ?? null) === (item.shown ?? item.session));
     if (viewer !== current || !current.data || !same) return;
     restorePosition(item.position);
     const scroller = byId("ws-viewer");
