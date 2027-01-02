@@ -214,6 +214,7 @@ def test_a_worker_names_the_skills_it_keeps_in_sync(tmp_path):
         "merge-forward",
         ["synced"],
         ["babysit-pr"],
+        ["Snooze"],
         ["wt-task", "wt-task"],
         [".hidden"],
         ["-x"],
@@ -229,7 +230,7 @@ def test_skill_names_a_worker_cannot_take_are_refused(tmp_path, skills):
     write(tmp_path, skills=skills)
     with pytest.raises(
         ValueError,
-        match=r"Invalid skills \(unique names, at most 64, not babysit-pr or synced\) for machine chonk",
+        match=r"Invalid skills \(unique names, at most 64, not babysit-pr or snooze or synced\) for machine chonk",
     ):
         machines.load(tmp_path)
 

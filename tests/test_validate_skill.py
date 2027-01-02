@@ -1,4 +1,4 @@
-from validate_skill import validate_skill
+from validate_skill import shipped, validate_skill
 
 
 def test_repository_skill_is_valid():
@@ -29,3 +29,13 @@ def test_valid_local_and_external_links(tmp_path):
         "---\nname: example\ndescription: Valid skill\n---\n[Notes](notes.md#section) [External](https://example.com)"
     )
     assert validate_skill(tmp_path) == []
+
+
+def test_a_shipped_skill_is_named_as_its_folder(tmp_path):
+    folder = tmp_path / "skills" / "nap"
+    folder.mkdir(parents=True)
+    assert shipped(tmp_path)
+    (folder / "SKILL.md").write_text("---\nname: snooze\ndescription: Sleeps.\n---\n")
+    assert shipped(tmp_path) == ["skills/nap: Its name must be its folder's"]
+    (folder / "SKILL.md").write_text("---\nname: nap\ndescription: Sleeps.\n---\n")
+    assert shipped(tmp_path) == []

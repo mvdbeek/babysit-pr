@@ -384,3 +384,37 @@ def test_the_dashboard_serves_the_roster(tmp_path, herdr_state):
         finally:
             httpd.shutdown()
             thread.join(5)
+
+
+def test_the_agent_of_a_conversation_is_found_by_session_or_else_directory(monkeypatch):
+    sid = str(uuid.uuid4())
+    asking = {"session": sid, "agent": "claude", "cwd": "/w/a"}
+
+    def agent(pane, **fields):
+        return {
+            "pane": pane,
+            "workspace_id": "w1",
+            "agent": "claude",
+            "session": None,
+            "cwd": "/w/a",
+            "title": "Fix it",
+            **fields,
+        }
+
+    def found(*agents, spaces=None):
+        monkeypatch.setattr(agent_roster, "listed", lambda machine: (list(agents), spaces or {}))
+        return agent_roster.find(None, asking)
+
+    spaces = {"w1": {"checkout": "/w", "repo": "repo", "label": "a"}}
+    known = found(agent("w1:p1"), agent("w1:p2", session=sid.upper()), spaces=spaces)
+    assert (known["pane"], known["checkout"], known["workspace"]) == ("w1:p2", "/w", "w1")
+    # herdr has not learned the session: the one agent of its kind there.
+    assert found(agent("w1:p1"), agent("w1:p2", agent="codex"))["pane"] == "w1:p1"
+    assert found(agent("w1:p1"), agent("w1:p2")) is None
+    assert found(agent("w1:p1", session=str(uuid.uuid4()))) is None
+
+    def down(machine):
+        raise OSError("no herdr")
+
+    monkeypatch.setattr(agent_roster, "listed", down)
+    assert agent_roster.find(None, asking) is None

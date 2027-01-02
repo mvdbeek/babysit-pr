@@ -74,6 +74,71 @@ def test_follow_up_without_broker_starts_nothing():
     assert t.runner.calls == []
 
 
+@pytest.mark.parametrize(
+    ("args", "when", "note"),
+    [
+        ([], "", ""),
+        (["tomorrow", "14:00", "-m", "see if\nit is out"], "tomorrow 14:00", "see if it is out"),
+        (["-m", "n", "3h"], "3h", "n"),
+    ],
+)
+def test_snooze_goes_through_the_sandboxs_broker(socket_dir, args, when, note):
+    path = socket_dir / "register.sock"
+    received = []
+    broker_answering(path, {"said": "Mon 4 Jan 2027, 08:00 CET", "until": 1}, received)
+    t = tool(env={"HOME": "/h", worker_api.SOCKET_ENV: str(path), "CODEX_THREAD_ID": SID})
+    t.run("wt", ["snooze", *args])
+    assert received == [
+        {
+            "action": "snooze",
+            "when": when,
+            "note": note,
+            "sessions": {"codex": SID, "claude": None},
+        }
+    ]
+    assert t.stdout.getvalue() == "Snoozed until Mon 4 Jan 2027, 08:00 CET\n"
+
+
+@pytest.mark.parametrize(
+    ("answer", "message"),
+    [
+        ({"error": "Say when as 3h"}, "refused: Say when"),
+        ({"error": "Expected exactly the registration fields"}, "quit and resume it"),
+        ({"error": "Timed out", "uncertain": True}, "may have started"),
+        ({"unexpected": True}, "answered unexpectedly"),
+    ],
+)
+def test_snooze_refusals(socket_dir, answer, message):
+    path = socket_dir / "register.sock"
+    broker_answering(path, answer, [])
+    t = tool(env={"HOME": "/h", worker_api.SOCKET_ENV: str(path)})
+    with pytest.raises(wt.WtError, match=message):
+        t.run("wt", ["snooze", "3h"])
+    for bad in (["-m"], ["3h", "--note", " "], ["--codex"]):
+        with pytest.raises(wt.WtError, match="usage: wt snooze"):
+            t.run("wt", ["snooze", *bad])
+
+
+def test_snooze_asks_this_machines_dashboard(tmp_path, dashboard, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    dashboard.answers["/api/snooze"] = {"ended": False}
+    env = {"HOME": str(tmp_path), "BABYSIT_DASHBOARD_URL": dashboard.url}
+    t = tool(env={**env, "CLAUDE_CODE_SESSION_ID": SID})
+    t.run("wt", ["snooze", "off"])
+    [asked] = dashboard.requests
+    assert asked["headers"]["X-Babysit-Action"] == "snooze"
+    assert asked["body"]["when"] == "off" and asked["body"]["parent"]["session"] == SID
+    assert asked["body"]["parent"]["cwd"] == str(tmp_path.resolve())
+    assert t.stdout.getvalue() == "This conversation was not snoozed\n"
+    with pytest.raises(wt.WtError, match="wt: snooze from a Claude, Codex or agy conversation"):
+        tool(env=env).run("wt", ["snooze"])
+    dead = {**t.env, "BABYSIT_DASHBOARD_URL": "http://127.0.0.1:9"}
+    with pytest.raises(wt.WtError, match="cannot reach the dashboard .*nothing was snoozed$"):
+        tool(env=dead).run("wt", ["snooze"])
+    with pytest.raises(wt.WtError, match="inside the agent's sandbox"):
+        tool(env={**t.env, "BABYSIT_WORKER": "1"}).run("wt", ["snooze"])
+
+
 class FakeRunner:
     """Scripted process results keyed by argv prefix; records every call."""
 

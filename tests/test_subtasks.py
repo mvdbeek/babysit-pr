@@ -23,6 +23,7 @@ import dashboard_settings
 import pr_supervisor as supervisor
 import pr_workspaces as pw
 import pytest
+import snoozes
 import worker_api
 import workspace_overview
 import wt
@@ -401,6 +402,12 @@ class Recorder:
         self.waited.append(wait)
         return op
 
+    def snapshot(self):
+        return {}
+
+    def scheduled_tasks(self):
+        return {"enabled": True, "tasks": []}
+
     def follow_up(self, target, text, parent):
         self.asked.append((target, text, parent))
         return {"sent": True, "pane": "w1:p1"}
@@ -670,7 +677,7 @@ class Failing(http.server.BaseHTTPRequestHandler):
 
 
 @pytest.mark.parametrize(("status", "uncertain"), [(502, True), (503, True), (400, False)])
-@pytest.mark.parametrize("action", ["launch", "follow-up"])
+@pytest.mark.parametrize("action", ["launch", "follow-up", "snooze"])
 def test_a_failing_controller_leaves_a_launch_uncertain_never_refused(
     tmp_path, monkeypatch, status, uncertain, action
 ):
@@ -742,6 +749,30 @@ def test_follow_up_crosses_the_broker_with_only_its_own_parent_identity(
     assert asked["cwd"] == str(box["tree"]) and asked["agent"] == "codex"
     assert asked["rollout"].startswith(str(box["worker"] / ".codex"))
     assert "moments ago" in ask(listen, request)["error"]
+
+
+def test_a_worker_snoozes_only_its_own_conversation(box, launching_broker, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(worker_api, "RATE", 100)
+    monkeypatch.setattr("agent_roster.find", lambda machine, asking: None)
+    start, _ = launching_broker
+    request = {
+        "action": "snooze",
+        "when": "tomorrow",
+        "note": "see if it is out",
+        "sessions": {"codex": box["sid"], "claude": SID},
+    }
+    for bad, message in (
+        ({**request, "parent": worker_parent()}, "exactly the snooze fields"),
+        ({**request, "sessions": {"codex": SID}}, "not one of this sandbox's own"),
+        ({**request, "when": "whenever"}, "Say when as"),
+    ):
+        assert message in ask(start(f"--cwd={box['tree']}"), bad)["error"]
+    answer = ask(start(f"--cwd={box['tree']}"), request)
+    assert answer["said"] == snoozes.spell(answer["until"])
+    [record] = snoozes.Snoozes(box["home"]).records()
+    assert (record["id"], record["machine"]) == (f"box:{box['sid']}", "box")
+    assert (record["path"], record["agent"]) == (str(box["tree"]), "codex")
+    assert record["note"] == "see if it is out"
 
 
 def test_worker_follow_up_requires_authentication_and_strict_fields(box, served_with):  # noqa: F811

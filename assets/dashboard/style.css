@@ -1563,6 +1563,7 @@ button:disabled {
 }
 @media (max-width: 540px) {
   /* Below 16px, iOS zooms into a focused field and leaves the page zoomed. */
+  .snooze-edit input,
   #workspace-dialog input,
   #workspace-dialog select,
   #workspace-dialog textarea {
@@ -1735,6 +1736,20 @@ button:disabled {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 10px;
+}
+.snooze-note {
+  margin: 0;
+}
+.snooze-actions,
+.snooze-edit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.snooze-edit input {
+  font: inherit;
+  max-width: 100%;
 }
 .scheduled-text pre {
   white-space: pre-wrap;

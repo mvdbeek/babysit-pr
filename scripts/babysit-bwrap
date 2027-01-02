@@ -620,10 +620,24 @@ if [[ -n $config_var ]]; then
   # babysit-pr skill. The skill sync never copies that one (RESERVED_SKILLS), so a link
   # to the deployed copy is made here, or repointed if it leads elsewhere. A folder of that
   # name is left alone. Agents cannot change the link: the skills folder is read-only inside.
-  link=$config_dir/skills/babysit-pr
-  if ((!print)) && [[ $config_var != AGY_HOME ]] && [[ -f $home/.config/babysit-pr/worker.json && ${self%/*} == */scripts ]] &&
-    [[ (-L $link && $(readlink -- "$link") != "$deployed") || (! -e $link && ! -L $link) ]]; then
-    ln -sfn -- "$deployed" "$link" 2>/dev/null || true
+  # The skills it ships in skills/ (snooze) are linked the same way, for agy too.
+  link_skill() {
+    local target=$1 link=$2
+    if [[ (-L $link && $(readlink -- "$link") != "$target") || (! -e $link && ! -L $link) ]]; then
+      ln -sfn -- "$target" "$link" 2>/dev/null || true
+    fi
+  }
+  if ((!print)) && [[ -f $home/.config/babysit-pr/worker.json && ${self%/*} == */scripts ]]; then
+    skills=$config_dir/skills
+    if [[ $config_var == AGY_HOME ]]; then
+      skills=$config_dir/config/skills
+    else
+      link_skill "$deployed" "$skills/babysit-pr"
+    fi
+    for shipped in "$deployed"/skills/*/; do
+      shipped=${shipped%/}
+      [[ ! -f $shipped/SKILL.md ]] || link_skill "$shipped" "$skills/${shipped##*/}"
+    done
   fi
 fi
 [[ -z $agy_dir ]] || read_only_code "$agy_dir" "${agy_code[@]}"

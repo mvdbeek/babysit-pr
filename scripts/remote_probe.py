@@ -4777,7 +4777,7 @@ def _host_move_pack(transcript, session, agent):
 # A skill's folder name, as machines.SKILL, and the two folders never synced (in any
 # case: macOS's file system does not tell ``Synced`` from ``synced``).
 SKILL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-RESERVED_SKILLS = {"synced", "babysit-pr"}
+RESERVED_SKILLS = {"synced", "babysit-pr", "snooze"}
 # Left out of a skill: caches and metadata that change without the skill changing.
 SKILL_IGNORED = {".DS_Store", "__pycache__", ".git"}
 MAX_SKILL_BYTES = 8 * 1024 * 1024  # All of a bundle's files together.
