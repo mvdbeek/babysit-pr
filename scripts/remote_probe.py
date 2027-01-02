@@ -1622,6 +1622,10 @@ def checkout_made(root):
     return getattr(info, "st_birthtime", 0)
 
 
+# Changed with what ``works_in_checkout`` finds, so that what was read before is read again.
+SCAN_VERSION = 1
+
+
 def works_in_checkout(stream, names, start=0):
     """Whether the complete lines of an open Claude transcript from ``start`` on (a line's
     start) have a tool call that works in the checkout, and where those lines end.
@@ -1752,15 +1756,15 @@ def subagents_in(root, homes, home, scanned=None, details=subagent_details):
     stays with its session's, so no listing of that other checkout has it. One whose
     session was recorded in ``root`` is left out: its session is listed already.
 
-    ``scanned`` keeps, by (file, root), how far each file was read and whether it worked
-    in ``root``, so a later listing reads only what was added since. ``home`` is the
+    ``scanned`` keeps, by file, how far each was read and whether it worked in ``root``
+    (SCAN_VERSION), so a later listing reads only what was added since. ``home`` is the
     ``~`` of the transcripts' paths.
     """
     root = str(Path(root).resolve())
     names = checkout_names(root, home)
     found = []
     for claude_home, file, info in subagent_files(homes, checkout_made(root)):
-        key = (str(file), root)
+        key = str(file)
         inode, read, named = (scanned or {}).get(key, (None, 0, False))
         if inode != info.st_ino or info.st_size < read:
             read, named = 0, False
@@ -1771,7 +1775,6 @@ def subagents_in(root, homes, home, scanned=None, details=subagent_details):
             except (OSError, ValueError):
                 continue
             if scanned is not None:
-                scanned.pop(key, None)
                 scanned[key] = (info.st_ino, read, named)
         if not named:
             continue
