@@ -712,6 +712,29 @@ def test_read_jobs_is_cached_until_the_queue_changes(tmp_path, monkeypatch):
     assert sorted(job["id"] for job in dashboard.read_jobs(other)) == ["a", "b"]
 
 
+def test_only_the_watches_that_changed_are_parsed_again(tmp_path, monkeypatch):
+    db = open_db(tmp_path)
+    try:
+        for name in ("one", "two", "three"):
+            save_job(db, {"id": name, "status": "watching", "note": "a\x1eb\u2028ü"})
+        db.commit()
+        before = {job["id"]: job for job in dashboard.read_jobs(tmp_path)}
+        assert len(before) == 3 and before["one"]["note"] == "a\x1eb\u2028ü"
+        parsed = []
+        loads = json.loads
+        monkeypatch.setattr(
+            dashboard.json, "loads", lambda text: parsed.append(text) or loads(text)
+        )
+        save_job(db, {"id": "two", "status": "stopped"})
+        db.execute("DELETE FROM jobs WHERE id='three'")
+        db.commit()
+        after = {job["id"]: job for job in dashboard.read_jobs(tmp_path)}
+        assert len(parsed) == 1 and after["two"]["status"] == "stopped"
+        assert after.keys() == {"one", "two"} and after["one"] is before["one"]
+    finally:
+        db.close()
+
+
 def test_notification_preferences_read_only_the_login(tmp_path):
     from dashboard_push import PushInbox
 
