@@ -156,6 +156,8 @@ SWITCH_INTERVAL = 0.0001
 RACY_NS = 1_000_000_000
 _jobs_lock = threading.Lock()
 _jobs_cache: dict[Path, tuple] = {}
+# The watches of the last read of each queue, by their text in it.
+_jobs_parsed: dict[Path, dict[str, dict]] = {}
 _assets_lock = threading.Lock()
 _assets_cache: dict[str, tuple] = {}
 
@@ -411,8 +413,9 @@ def watch_checkout(home, watch_id):
 
 
 def read_jobs(home):
-    """Every watch in the queue, parsed once per queue change and shared by all callers.
+    """Every watch in the queue, each parsed once per change of it and shared by all callers.
 
+    The queue holds megabytes and changes every few seconds, a watch or two at a time.
     The result is cached: callers must copy before mutating any part of it.
     """
     path = home / "queue.sqlite"
@@ -426,9 +429,21 @@ def read_jobs(home):
     # Never create a database or take ownership of monitoring just to display it.
     db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)
     try:
-        jobs = [json.loads(row[0]) for row in db.execute("SELECT data FROM jobs")]
+        # As one row: after each, a thread waits for the interpreter while others are busy.
+        # No JSON text holds the separator, a control character.
+        found = db.execute("SELECT group_concat(data, char(30)) FROM jobs").fetchone()[0]
     finally:
         db.close()
+    with _jobs_lock:
+        known = _jobs_parsed.get(path, {})
+    parsed = {}
+    jobs = []
+    for text in found.split("\x1e") if found else []:
+        job = known.get(text)
+        parsed[text] = job = json.loads(text) if job is None else job
+        jobs.append(job)
+    with _jobs_lock:
+        _jobs_parsed[path] = parsed
     newest = max(part[2] for part in before if part)
     if queue_signature(path) == before and time.time_ns() - newest > RACY_NS:
         with _jobs_lock:
