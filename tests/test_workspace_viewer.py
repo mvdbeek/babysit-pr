@@ -567,6 +567,51 @@ def side_call(cwd, name, value):
     return {"type": "assistant", "isSidechain": True, "cwd": cwd, "message": {"content": content}}
 
 
+def test_subagents_searched_before_a_restart_are_not_searched_again(stores, tmp_path, monkeypatch):
+    checkout, folder, _ = stores
+    monkeypatch.setenv("HOME", str(tmp_path))
+    elsewhere = folder.parent / "-elsewhere"
+    edit = side_call("/elsewhere", "Edit", {"file_path": f"{checkout}/a.py", "old_string": "a"})
+    look = side_call("/elsewhere", "Read", {"file_path": f"{checkout}/a.py"})
+    subagent(elsewhere, PARENT, "a0", edit)
+    reader = subagent(elsewhere, PARENT, "b0", look)
+    # Without the unfinished line, which every listing looks at again.
+    reader.write_text(reader.read_text().replace('{"partial', ""))
+    searched = []
+    search = wv.remote_probe.works_in_checkout
+    monkeypatch.setattr(
+        wv.remote_probe,
+        "works_in_checkout",
+        lambda stream, names, start=0: searched.append(start) or search(stream, names, start),
+    )
+
+    def restarted():
+        monkeypatch.setattr(wv, "_scanned", {})
+        monkeypatch.setattr(wv, "_store", None)
+        searched.clear()
+        return [row["id"] for row in wv.forks(checkout)]
+
+    # Little was read: it is not worth a write, and is read again.
+    assert restarted() == ["agent-a0"] and searched == [0, 0]
+    assert restarted() == ["agent-a0"] and searched == [0, 0]
+    monkeypatch.setattr(wv, "SCAN_SAVE", 1)
+    assert restarted() == ["agent-a0"] and searched == [0, 0]
+    assert restarted() == ["agent-a0"] and searched == []
+    # Only what was added since is read, and what it says counts.
+    size = reader.stat().st_size
+    with reader.open("a") as stream:
+        stream.write(json.dumps(edit) + "\n")
+    assert sorted(restarted()) == ["agent-a0", "agent-b0"] and searched == [size]
+    assert sorted(restarted()) == ["agent-a0", "agent-b0"] and searched == []
+    # Another file in its place is read from its start.
+    reader.unlink()
+    subagent(elsewhere, PARENT, "b0", look, look, look, look)
+    assert restarted() == ["agent-a0"] and searched == [0]
+    # Nor is what another version of the search found taken for this one's.
+    monkeypatch.setattr(wv.remote_probe, "SCAN_VERSION", 99)
+    assert restarted() == ["agent-a0"] and searched == [0, 0]
+
+
 def test_a_fork_that_worked_here_is_listed_and_read_though_its_session_is_elsewhere(
     stores, tmp_path, monkeypatch
 ):
@@ -648,7 +693,7 @@ def test_a_fork_that_worked_here_is_listed_and_read_though_its_session_is_elsewh
     # Read, never resumed: Claude resumes its session, not the fork.
     assert "agent-a1b2c3d4e5f6" not in {s["id"] for s in wv.resumable(checkout)}
     # A file is read on from where the last listing stopped, and listed once it commits.
-    assert wv._scanned[(str(reader), str(checkout.resolve()))][2] is False
+    assert wv._scanned[str(checkout.resolve())][0][str(reader)][2] is False
     reader.write_text(
         reader.read_text().replace('{"partial', "")
         + json.dumps(side_call("/elsewhere", "Bash", {"command": f"git -C {checkout} push"}))

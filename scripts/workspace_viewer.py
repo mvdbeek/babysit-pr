@@ -150,10 +150,14 @@ _flights: dict[tuple, concurrent.futures.Future] = {}
 _moves: dict[str, int] = {}
 _details: dict[str, tuple[tuple, dict | None]] = {}
 DETAIL_FILES = 20000
-# Subagent transcripts: how far each was searched for a checkout, by (file, checkout),
-# as (inode, bytes read, whether it named the checkout); and their details, by file.
-_scanned: dict[tuple[str, str], tuple[int, int, bool]] = {}
-SCANNED_FILES = 20000
+# Subagent transcripts: how far each was searched for a checkout, by checkout and file, as
+# (inode, bytes read, whether it named the checkout), now and as last saved in the store;
+# and their details, by file.
+_scanned: dict[str, tuple[dict, dict]] = {}
+SCANNED_CHECKOUTS = 200
+# Saved once this many bytes were searched since: a transcript being written would
+# otherwise have every listing save.
+SCAN_SAVE = 1024 * 1024
 _subagents: dict[str, tuple[tuple, dict | None]] = {}
 # The names in a folder by its path, as (its version, they); see ``names_in``.
 _folders: dict[str, tuple[tuple, list[str]]] = {}
@@ -994,8 +998,7 @@ def forks(path):
     Listed to be read, never resumed: Claude resumes a session, not one of its forks.
     """
     root = Path(path).resolve()
-    with _lock:
-        scanned = dict(_scanned)
+    scanned = scans_of(root)
     found = remote_probe.subagents_in(
         root,
         claude_accounts.homes(),
@@ -1003,10 +1006,7 @@ def forks(path):
         scanned,
         subagent_facts,
     )
-    with _lock:
-        _scanned.update(scanned)
-        while len(_scanned) > SCANNED_FILES:
-            _scanned.pop(next(iter(_scanned)), None)
+    keep_scans(root, scanned)
     listed = []
     for home, file, info, facts in found:
         account = claude_accounts.account_name(home)
@@ -1023,6 +1023,43 @@ def forks(path):
             )
         )
     return listed
+
+
+def scans_of(root):
+    """How far each subagent transcript was searched for the checkout ``root``, a copy.
+
+    Searching them all reads hundreds of megabytes, so it is done once per checkout and
+    not again after each restart: the store has it.
+    """
+    with _lock:
+        kept = _scanned.get(str(root))
+    if kept is None:
+        saved = store().scans(str(root), remote_probe.SCAN_VERSION)
+        with _lock:
+            kept = _scanned.setdefault(str(root), (saved, saved))
+    return dict(kept[0])
+
+
+def keep_scans(root, scanned):
+    with _lock:
+        _, saved = _scanned.pop(str(root), ({}, {}))
+        _scanned[str(root)] = (scanned, saved)
+        while len(_scanned) > SCANNED_CHECKOUTS:
+            _scanned.pop(next(iter(_scanned)))
+    new = {file: row for file, row in scanned.items() if saved.get(file) != row}
+    unsaved = 0
+    for file, (inode, read, _) in new.items():
+        known = saved.get(file)
+        unsaved += read - (known[1] if known and known[0] == inode else 0)
+    if unsaved < SCAN_SAVE:
+        return
+    try:
+        store().put_scans(str(root), remote_probe.SCAN_VERSION, new)
+    except sqlite3.Error:
+        return  # Searched again after a restart, or saved by a later listing.
+    with _lock:
+        if str(root) in _scanned:
+            _scanned[str(root)] = (_scanned[str(root)][0], scanned)
 
 
 def subagent_facts(file):

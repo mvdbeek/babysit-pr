@@ -502,3 +502,14 @@ def test_pruning_keeps_transcripts_of_gone_files_and_drops_only_their_details(tm
     assert store.details(kept, (1, 2, 3)) is None
     for machine, file in (("", str(kept)), ("", "/gone.jsonl"), ("mini", "/remote.jsonl")):
         assert store.page(store.row(machine, file)["id"], 0, 9)[0]["text"] == file
+
+
+def test_searches_of_gone_files_and_checkouts_are_pruned(tmp_path):
+    store = ts.Store(tmp_path / ts.FILE)
+    store.put_scans("/here", 1, {"/a.jsonl": (1, 10, True), "/gone.jsonl": (2, 20, False)})
+    store.put_scans("/removed", 1, {"/a.jsonl": (1, 10, False)})
+    assert store.scans("/here", 1) == {"/a.jsonl": (1, 10, True), "/gone.jsonl": (2, 20, False)}
+    assert store.scans("/here", 2) == {}
+    store.prune(exists=lambda path: path in {"/here", "/a.jsonl"})
+    assert store.scans("/here", 1) == {"/a.jsonl": (1, 10, True)}
+    assert store.scans("/removed", 1) == {}

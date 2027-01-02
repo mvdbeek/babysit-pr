@@ -156,6 +156,15 @@ class Store:
                     version TEXT NOT NULL,
                     found TEXT
                 );
+                CREATE TABLE IF NOT EXISTS scans (
+                    root TEXT NOT NULL,
+                    file TEXT NOT NULL,
+                    version INTEGER NOT NULL,
+                    inode INTEGER NOT NULL,
+                    read INTEGER NOT NULL,
+                    named INTEGER NOT NULL,
+                    PRIMARY KEY (root, file)
+                ) WITHOUT ROWID;
                 """
             )
             # In one transaction: another dashboard opening the same store adds them once.
@@ -728,14 +737,36 @@ class Store:
             if self.saved is not None:
                 self.saved[str(file)] = row
 
+    # Searched subagent transcripts -------------------------------------------------
+
+    def scans(self, root, version):
+        """How far each file was searched for the checkout ``root``, by file, as (inode,
+        bytes read, whether it worked there)."""
+        with self.db() as db:
+            # As one row, like ``details``: no wait for the interpreter after each.
+            found = db.execute(
+                "SELECT json_group_array(json_array(file, inode, read, named)) FROM scans"
+                " WHERE root=? AND version=?",
+                (root, version),
+            ).fetchone()[0]
+        return {file: (inode, read, bool(named)) for file, inode, read, named in json.loads(found)}
+
+    def put_scans(self, root, version, found):
+        with self.write() as db:
+            db.executemany(
+                "INSERT OR REPLACE INTO scans (root, file, version, inode, read, named)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                [(root, file, version, *row) for file, row in found.items()],
+            )
+
     # Pruning ---------------------------------------------------------------------
 
     def prune_due(self, now=None):
         return (time.time() if now is None else now) - self.pruned >= PRUNE_EVERY
 
     def prune(self, now=None, exists=os.path.exists):
-        """Drop the details of files that are gone, and the oldest past the cap; at most
-        once per PRUNE_EVERY. Transcripts stay: one whose file is gone is the record."""
+        """Drop the details of files that are gone, and the oldest past the cap, and the
+        searches of files or for checkouts that are gone; at most once per PRUNE_EVERY. Transcripts stay: one whose file is gone is the record."""
         now = time.time() if now is None else now
         with self.lock:
             if not self.prune_due(now):
@@ -743,9 +774,16 @@ class Store:
             self.pruned = now
         with self.db() as db:
             files = [file for (file,) in db.execute("SELECT file FROM details")]
+            searched = {
+                name: [found for (found,) in db.execute(f"SELECT DISTINCT {name} FROM scans")]
+                for name in ("root", "file")
+            }
         stale = [file for file in files if not exists(file)]
+        gone = {name: [(p,) for p in paths if not exists(p)] for name, paths in searched.items()}
         with self.write() as db:
             db.executemany("DELETE FROM details WHERE file=?", [(f,) for f in stale])
+            for name, paths in gone.items():
+                db.executemany(f"DELETE FROM scans WHERE {name}=?", paths)
             db.execute(
                 "DELETE FROM details WHERE rowid IN"
                 " (SELECT rowid FROM details ORDER BY rowid DESC LIMIT -1 OFFSET ?)",
