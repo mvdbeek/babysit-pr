@@ -6,7 +6,9 @@ import http.client
 import json
 from types import SimpleNamespace
 
+import attention
 import pytest
+import snoozes
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from dashboard_push import PushInbox, deliver, destination, validate_subscription
@@ -586,6 +588,37 @@ def test_focus_follows_what_needs_the_user(inbox, tmp_path):
     box.attention = broken
     change(box, packets, clock, title="Fifth")
     assert len(sent) == 2
+
+
+def test_a_snoozed_conversation_is_quiet_until_it_wakes_once(inbox, tmp_path):
+    box, packets, sent, clock, identity, sub = inbox
+    store = snoozes.Snoozes(tmp_path, clock=lambda: clock[0])
+    store.add(
+        "1h",
+        "see if it is out",
+        {"machine": None, "session": "s", "agent": "claude", "cwd": "/w/a"},
+        {"title": "Fix it"},
+    )
+    row = {"key": "/w/a", "path": "/w/a", "workspace_ids": ["w1"], "links": [], "name": "a"}
+
+    def feed():
+        finished = {**row, "agents": [{"status": "done"}], "updated_at": clock[0]}
+        return attention.collect(
+            prs={"login": "fixture", "prs": []},
+            workspace_overview={"enabled": True, "workspaces": [finished]},
+            snoozes=store,
+            now=clock[0],
+        )
+
+    box.attention = feed
+    for passed in (0, 1800, 1790):
+        clock[0] += passed
+        box.tick()
+    assert sent == []
+    clock[0] += 10
+    box.tick()
+    box.tick()
+    assert len(sent) == 1 and sent[0][1]["body"] == "1 need you · a"
 
 
 def test_items_that_newly_need_the_user_alert_without_an_inbox_entry(inbox):

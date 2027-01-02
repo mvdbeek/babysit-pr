@@ -164,6 +164,7 @@ usage:
   wt tag add|remove <tag> [workspace-path|github-url ...]
   wt tag list [tag]
   wt follow-up new:<task-uuid> -p <message> | -F <message-file>
+  wt snooze [<when>] [-m <note>]
 
 Open or create a Git worktree, then attach a multiplexer session.
 Tags span repositories and are shared with the dashboard in $BABYSIT_HOME.
@@ -236,6 +237,10 @@ already has the commit. Host re-login does not change this sandbox's isolated HO
 To message a live sub-task from its original worker conversation, use
 wt follow-up new:<task-uuid> -p 'message' (or -F FILE). The launch prints its task
 handle. The broker checks ownership; exited agents and pending launches are refused.
+An agent hides its own conversation from the dashboard's Needs you list until a time
+with wt snooze: 3h, 2d, evening (18:00), tomorrow or a weekday (08:00), 'tomorrow 14:00',
+17:30 or '2027-01-31 09:00', on the dashboard's clock; tomorrow when no time is given,
+and off to end it. The note comes back with it.
 On Linux, save reports under $BABYSIT_ARTIFACT_DIR (the persistent sandbox cache's
 artifacts directory; ~/src/agent-artefacts/outbox links to it), or an explicitly
 granted worktree; other HOME paths are temporary.
@@ -1243,8 +1248,16 @@ class DashboardTransport:
     which the dashboard places itself, under its sub-task rules.
     """
 
-    def __init__(self, tool: Tool, command: str, parent: dict[str, object] | None = None):
+    def __init__(
+        self,
+        tool: Tool,
+        command: str,
+        parent: dict[str, object] | None = None,
+        asks: str = "launch",
+    ):
         self.command = command
+        # What a request asks for, in the messages of one that failed.
+        self.asks = asks
         self.base = (tool.env.get("BABYSIT_DASHBOARD_URL") or DASHBOARD).rstrip("/")
         self.parent = parent
 
@@ -1313,8 +1326,8 @@ class DashboardTransport:
             # launch the dashboard already took.
             if body is not None and not isinstance(exc, urllib.error.URLError):
                 raise WtError(
-                    f"{self.command}: the launch may have started ({exc or type(exc).__name__}); "
-                    "check the dashboard before retrying"
+                    f"{self.command}: the {self.asks} may have started "
+                    f"({exc or type(exc).__name__}); check the dashboard before retrying"
                 ) from None
             reason = getattr(exc, "reason", None) or exc
             hint = (
@@ -1323,9 +1336,16 @@ class DashboardTransport:
                 else "nothing was started"
             )
             raise WtError(
-                f"{self.command}: cannot reach the dashboard at {self.base} ({reason}), which "
-                f"starts launches on workers; {hint}"
+                f"{self.command}: cannot reach the dashboard at {self.base} ({reason})"
+                + (
+                    f", which starts launches on workers; {hint}"
+                    if self.asks == "launch"
+                    else "; nothing was snoozed"
+                )
             ) from None
+
+    def snooze(self, when: str, note: str) -> dict[str, object]:
+        return self.call("/api/snooze", {"when": when, "note": note, "parent": self.parent})
 
 
 class BrokerTransport:
@@ -1386,6 +1406,27 @@ class BrokerTransport:
         if answer.get("sent") is not True:
             raise WtError("wt: the controller answered unexpectedly; check before resending")
         return answer
+
+    def snooze(self, when: str, note: str) -> dict[str, object]:
+        if not os.path.exists(self.socket):
+            raise WtError("wt: this sandbox's broker is gone; nothing was snoozed")
+        try:
+            return worker_api.forward(
+                "snooze",
+                {"when": when, "note": note, "sessions": self.sessions},
+                path=self.socket,
+            )
+        except ValueError as exc:
+            if "registration fields" in str(exc):
+                raise WtError(
+                    "wt: this agent was started before its sandbox could snooze; "
+                    "quit and resume it, then snooze again"
+                ) from None
+            raise WtError(f"wt: the controller refused: {exc}") from None
+        except RuntimeError as exc:
+            raise WtError(
+                f"wt: the snooze may have started ({exc}); check the Scheduled tab"
+            ) from None
 
 
 # --- the tool ------------------------------------------------------------------------
@@ -2787,7 +2828,7 @@ class Tool:
             )
         return slug
 
-    def parent_claims(self) -> dict[str, object]:
+    def parent_claims(self, asks: str = "start sub-tasks") -> dict[str, object]:
         """What a run inside Safehouse says about the launch it runs in: its directory,
         conversation and Docker grant, which the dashboard records and applies its
         sub-task rules to. Nothing on this machine can check them."""
@@ -2801,7 +2842,7 @@ class Tool:
             sessions = [("agy", found)]
         if not sessions:
             raise WtError(
-                "wt: start sub-tasks from a Claude, Codex or agy conversation "
+                f"wt: {asks} from a Claude, Codex or agy conversation "
                 "(CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID names it)"
             )
         agent, session = sessions[0]
@@ -2903,7 +2944,43 @@ class Tool:
         if answer.get("warning"):
             self.warn(f"wt: {answer['warning']}")
 
+    def run_snooze(self, args: Sequence[str]) -> None:
+        """Hide this conversation on the dashboard's Needs you list until a time."""
+        usage = "wt: usage: wt snooze [WHEN] [-m NOTE]"
+        words, note = [], ""
+        rest = iter(args)
+        for word in rest:
+            if word in {"-m", "--note"}:
+                note = next(rest, "")
+                if not note.strip():
+                    raise WtError(usage)
+            elif word.startswith("-"):
+                raise WtError(usage)
+            else:
+                words.append(word)
+        when, note = " ".join(words), " ".join(note.split())
+        transport: DashboardTransport | BrokerTransport
+        if self.env.get(worker_api.SOCKET_ENV):
+            transport = BrokerTransport(self, "wt")
+        elif self.on_worker():
+            raise WtError("wt: on a worker, snooze from inside the agent's sandbox")
+        else:
+            transport = DashboardTransport(
+                self, "wt", parent=self.parent_claims("snooze"), asks="snooze"
+            )
+        answer = transport.snooze(when, note)
+        if isinstance(answer.get("said"), str):
+            print(f"Snoozed until {answer['said']}", file=self.stdout)
+        elif "ended" in answer:
+            ended = "Snooze ended" if answer["ended"] else "This conversation was not snoozed"
+            print(ended, file=self.stdout)
+        else:
+            raise WtError("wt: the dashboard answered unexpectedly; check the Scheduled tab")
+
     def run(self, command: str, argv: Sequence[str]) -> None:
+        if command == "wt" and argv and argv[0] == "snooze":
+            self.run_snooze(argv[1:])
+            return
         if command == "wt" and argv and argv[0] == "follow-up":
             self.run_follow_up(argv[1:])
             return

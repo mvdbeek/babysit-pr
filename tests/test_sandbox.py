@@ -1003,6 +1003,19 @@ def test_wrapper_links_the_deployed_babysit_pr_skill_on_a_worker(checkout, tmp_p
     (link / "SKILL.md").write_text("mine")
     launch("--claude-config-dir", config)
     assert not link.is_symlink() and (link / "SKILL.md").read_text() == "mine"
+    # The skills it ships are linked beside it, for agy too, by the same rules.
+    gemini = home / ".gemini"
+    gemini.mkdir()
+    launch("--agy-home", gemini)
+    assert not (gemini / "skills").exists()
+    for skills in (config / "skills", home / ".codex" / "skills", gemini / "config" / "skills"):
+        assert os.readlink(skills / "snooze") == f"{deployed}/skills/snooze"
+        assert (skills / "snooze" / "SKILL.md").is_file()
+    shipped = config / "skills" / "snooze"
+    shipped.unlink()
+    shipped.mkdir()
+    launch("--claude-config-dir", config)
+    assert not shipped.is_symlink()
 
 
 def test_wrapper_keeps_shell_snapshots_and_the_configuration_to_each_sandbox(checkout, tmp_path):

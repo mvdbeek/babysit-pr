@@ -42,6 +42,7 @@ FINISHED_AGENT = {"done"}
 # A paused watch does not repair CI, so its pull request's failures are the user's.
 LIVE_WATCHES = {"watching", "running", "blocked", "awaiting_release", "handoff"}
 CLOSED_LINKS = {"closed", "merged"}
+UNRESOLVED_LINKS = {"none", "unknown", "error", None}
 FAILED_RUNS = {"error", "failed", "timed_out", "interrupted"}
 # Activity in which someone addresses the people on a pull request, unlike a label,
 # milestone, cross-reference or commit.
@@ -105,17 +106,33 @@ class Feed:
         # Checkouts a source with no reason of its own can clean up, such as a Workspaces row
         # whose item another source lists: the card that lists it offers them too.
         self.unlisted_cleanup: dict[str, list] = {}
+        # Each (machine, checkout) and the items it serves, and what is known of an item no
+        # source has a reason for: how a snoozed conversation finds its card (snoozes.py).
+        self.checkouts: dict[tuple, set] = {}
+        self.quiet: dict[str, dict] = {}
+
+    def serves(self, key, checkouts):
+        """Record which item each checkout serves; with no key, only that it is one."""
+        for place in checkouts:
+            if place[1]:
+                self.checkouts.setdefault(place, set()).update([key] if key else [])
 
     def add(self, key, reasons, pages, **fields):
         """Record reasons for an item; a known key gains the reasons and pages."""
         reasons = [r for r in reasons if r]
+        checkouts = fields.pop("checkouts", ())
         if not reasons:
+            self.serves(subject_key(key), checkouts)
+            self.quiet.setdefault(
+                subject_key(key), {k: v for k, v in fields.items() if k != "cleanup"}
+            )
             if fields.get("cleanup"):
                 self.unlisted_cleanup.setdefault(subject_key(key), []).extend(fields["cleanup"])
             return
         key = subject_key(key)
         if fields.get("workspace_id"):
             key = self.by_workspace.setdefault(fields["workspace_id"], key)
+        self.serves(key, checkouts)
         item = self.items.get(key)
         if item is None:
             item = self.items[key] = {
@@ -134,6 +151,7 @@ class Feed:
                 "agent": None,
                 "watch": None,
                 "cron": None,
+                "snooze": None,
             }
         for field, value in fields.items():
             if field == "cleanup":
@@ -165,11 +183,14 @@ class Feed:
 
     def workspace_fields(self, matches):
         """Workspace link and agent summary from a target's verified checkouts."""
+        # The verified checkouts are all on this machine.
+        checkouts = [(None, m["path"]) for m in matches if m.get("path")]
         with_space = [m for m in matches if m.get("workspace_id")]
         if not with_space:
-            return {}
+            return {"checkouts": checkouts} if checkouts else {}
         first = with_space[0]
         return {
+            "checkouts": checkouts,
             "workspace_url": first.get("url"),
             "workspace_id": first.get("workspace_id"),
             "agent": {"status": first.get("agent_status")},
@@ -249,6 +270,7 @@ class Feed:
                     )
                 )
             more, fields = self.target_reasons(targets.get(f"watch:{job.get('id')}"))
+            fields["checkouts"] = [(job.get("machine"), checkout), *fields.get("checkouts", [])]
             if status not in ENDED_WATCHES:
                 reasons.extend(more)
             title = job.get("title") or job.get("branch") or job.get("url")
@@ -395,15 +417,25 @@ class Feed:
             # a person can settle there: work left behind on a finished item, and a checkout
             # that is broken. Its agents are reported by the workspace scans.
             if row.get("machine") and row.get("status") not in {"decide", "broken"}:
+                # Its item's card is still the one a conversation snoozed there belongs to.
+                item = next(
+                    (
+                        link
+                        for link in row.get("links") or []
+                        if link.get("url") and link.get("state") not in UNRESOLVED_LINKS
+                    ),
+                    None,
+                )
+                self.serves(
+                    subject_key(item["url"]) if item else None, [(row["machine"], row.get("path"))]
+                )
                 continue
             agents = row.get("agents") or []
             reasons = (
                 [] if row.get("machine") else self.agent_reasons([a.get("status") for a in agents])
             )
             links = [
-                link
-                for link in row.get("links") or []
-                if link.get("state") not in {"none", "unknown", "error", None}
+                link for link in row.get("links") or [] if link.get("state") not in UNRESOLVED_LINKS
             ]
             settled = bool(links) and all(link.get("state") in CLOSED_LINKS for link in links)
             # The Workspaces row a card cleans up: any it may remove, done with or not, since
@@ -443,6 +475,7 @@ class Feed:
                 since=epoch(row.get("updated_at")),
                 workspace_url=row.get("workspace_url"),
                 workspace_id=(row.get("workspace_ids") or [None])[0],
+                checkouts=[(row.get("machine"), row.get("path"))],
                 agent={"status": row.get("agent_status")} if row.get("agent_status") else None,
                 **({"cleanup": cleanup} if cleanup else {}),
             )
@@ -608,8 +641,14 @@ def collect(
     machines=None,
     now=None,
     triage=None,
+    snoozes=None,
+    agents=None,
 ):
-    """The feed from snapshots or callables returning them (see `source`)."""
+    """The feed from snapshots or callables returning them (see `source`).
+
+    ``snoozes`` (``snoozes.Snoozes``) hides the cards of snoozed conversations and lists
+    the ones that ended; only then is ``agents``, the roster of running agents, read.
+    """
     now = time.time() if now is None else now
     sources = {}
     values = {}
@@ -651,7 +690,16 @@ def collect(
     feed.scheduled(values["scheduled"], now)
     feed.cron(values["cron"])
     feed.machines(values["machines"])
-    return feed.result(now, sources, triage)
+    snoozed = 0
+    if snoozes is not None:
+        try:
+            if snoozes.records():
+                running, _ = source("agents", agents)
+                clean = not any(info.get("error") for info in sources.values())
+                snoozed = snoozes.apply(feed, running, clean, now)
+        except Exception as exc:
+            sources["snoozes"] = {"available": True, "error": f"snoozes unavailable: {exc}"}
+    return {**feed.result(now, sources, triage), "snoozed": snoozed}
 
 
 class Triage:

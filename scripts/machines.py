@@ -39,9 +39,10 @@ COMMAND = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
 COLLIE_HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 # A personal skill a worker gets a copy of (skill_sync): a folder name in a skills folder.
 SKILL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-# claude.ai's own bucket, and babysit-pr, which a worker's deployed copy provides, in any
-# case (macOS's file system does not tell them apart).
-RESERVED_SKILLS = {"synced", "babysit-pr"}
+# claude.ai's own bucket, and babysit-pr and the skills it ships (``shipped_skills``), which
+# a worker's deployed copy provides, in any case (macOS's file system does not tell them
+# apart).
+RESERVED_SKILLS = {"synced", "babysit-pr", "snooze"}
 MAX_SKILLS = 64
 # A file below a worker's home kept the same as in this user's chezmoi source (home_sync):
 # only these, as the worker checks again for itself.

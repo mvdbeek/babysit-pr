@@ -96,6 +96,43 @@ def listed(machine):
     return found, workspaces
 
 
+def find(machine, asking):
+    """The running agent of the conversation ``asking`` (``worker_api``'s parent fields), as
+    herdr lists it now, or None: its workspace, pane and checkout.
+
+    By its session, else by the directory it was started in when only one agent of its kind
+    is there: herdr may not have learned the session yet.
+    """
+    try:
+        agents, workspaces = listed(machine)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return None
+    mine = [a for a in agents if a["session"] and a["session"].lower() == asking["session"]]
+    if not mine:
+        mine = [
+            a
+            for a in agents
+            if not a["session"] and a["agent"] == asking["agent"] and a["cwd"] == asking["cwd"]
+        ]
+    if len(mine) != 1:
+        return None
+    [agent] = mine
+    space = workspaces.get(agent["workspace_id"]) or {}
+    try:
+        workspace = machines.qualify(machine.id if machine else None, agent["workspace_id"])
+    except ValueError:
+        return None
+    return {
+        "workspace": workspace,
+        "url": collie_url(machine, agent["workspace_id"]),
+        "pane": agent["pane"],
+        "checkout": space.get("checkout") or asking["cwd"],
+        "repo": space.get("repo"),
+        # agy's pane keeps the title the shell gave it.
+        "title": agent["title"] if agent["agent"] != "agy" else None,
+    }
+
+
 def session_activity(home, machine, agents):
     """When each listed agent's session last wrote its transcript, by session ID."""
     wanted = {}

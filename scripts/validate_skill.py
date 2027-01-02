@@ -44,8 +44,20 @@ def validate_skill(root: Path) -> list[str]:
     return errors
 
 
+def shipped(root: Path) -> list[str]:
+    """The skills in ``skills/``: each valid, and named as the folder it is linked by."""
+    errors = []
+    for folder in sorted(path for path in (root / "skills").iterdir() if path.is_dir()):
+        found = validate_skill(folder)
+        if not found and f"\nname: {folder.name}\n" not in (folder / "SKILL.md").read_text():
+            found = ["Its name must be its folder's"]
+        errors += [f"skills/{folder.name}: {error}" for error in found]
+    return errors
+
+
 def main() -> int:
-    errors = validate_skill(Path(__file__).resolve().parent.parent)
+    root = Path(__file__).resolve().parent.parent
+    errors = validate_skill(root) + shipped(root)
     for error in errors:
         print(error)
     if not errors:

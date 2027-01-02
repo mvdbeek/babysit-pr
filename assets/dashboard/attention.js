@@ -11,6 +11,7 @@
     branch: "Branch",
     cron: "Cron job",
     machine: "Machine",
+    conversation: "Conversation",
   };
   const WATCH = {
     watching: "Watching",
@@ -223,6 +224,14 @@
     triage.disabled = triaging.has(item.key);
     triage.onclick = () => void setAside(item, waiting ? "clear" : "wait");
     actions.append(triage);
+    if (item.snooze) {
+      const dismiss = node("button", "Dismiss", "attention-dismiss");
+      dismiss.type = "button";
+      dismiss.title = "Take this reminder off the list; the Scheduled tab can snooze it again";
+      dismiss.disabled = triaging.has(item.key);
+      dismiss.onclick = () => void dismissSnooze(item);
+      actions.append(dismiss);
+    }
     if (item.cron?.run) {
       // The same acknowledgement as on the Cron jobs tab; an agent left open stays open.
       const dismiss = node("button", "Dismiss", "attention-dismiss");
@@ -252,6 +261,28 @@
       feed = result.feed;
     } catch (error) {
       byId("attention-error").textContent = `Could not change the item: ${error.message}`;
+    } finally {
+      triaging.delete(item.key);
+      render();
+    }
+  }
+  async function dismissSnooze(item) {
+    if (triaging.has(item.key)) return;
+    triaging.add(item.key);
+    byId("attention-error").textContent = "";
+    render();
+    try {
+      const response = await fetch("/api/snooze-change", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Babysit-Action": "snooze-change" },
+        body: JSON.stringify({ id: item.snooze.id, action: "end" }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw Error(result.error || `HTTP ${response.status}`);
+      generation += 1;
+      feed = result.feed;
+    } catch (error) {
+      byId("attention-error").textContent = `Could not dismiss the reminder: ${error.message}`;
     } finally {
       triaging.delete(item.key);
       render();

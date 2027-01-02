@@ -218,7 +218,8 @@ activity first, and a group heading collapses its rows:
   worker too when that is work left behind), a herdr workspace whose checkout is gone, or
   a registered worktree that is no Git checkout any more.
 - **Pick up**: an issue assigned to you with no open linked pull request, no checkout
-  and no scheduled task.
+  and no scheduled task, or a [snoozed conversation](#snoozed-conversations) whose time
+  has come.
 
 Items with no activity for two weeks are **Parked**: listed last, folded, and left
 out of the counts, unless an agent is waiting for an answer on them. **Wait for
@@ -533,6 +534,38 @@ the result under **Agent:**. A task started immediately is exited only when **Qu
 the agent when it is done** was ticked (see below). Sessions
 started with `wt --exit-when-done` (see [Worktree helper](#worktree-helper)) are
 followed the same way and listed under **Quit when done** on the Scheduled tab.
+
+### Snoozed conversations
+
+To be reminded of a conversation later, write `/snooze tomorrow`, or "snooze this until
+Monday, see if the release is out", in its transcript's message box. Its agent runs `wt
+snooze` and says the exact time. Until then the card of the conversation's checkout (its
+pull request's, when it has one) leaves **Needs you** and its counts, on every device, and
+the **Scheduled** tab lists the conversation under **Snoozed** with its note, **Change
+time** and **Wake now**.
+
+When the time comes, Needs you lists it under **Pick up** as "Snooze ended", with the
+note, and a subscribed phone gets one alert. A card stays in its usual group if something
+else there needs you too. The reminder stays until you **Dismiss** it, snooze the
+conversation again or write to it from the dashboard. A snooze ends early when something
+new needs your answer: an agent in that workspace asks a question, a repair is blocked, or
+more feedback awaits approval. Comments, pushes and CI results do not end it, nor does a
+question that was already open when it began. Writing to the conversation from the
+dashboard ends it too. Nothing runs when a snooze ends: it is a reminder, not a task.
+
+`wt snooze [WHEN] [-m NOTE]` takes `3h`, `90m`, `2d`, `evening` (18:00), `tomorrow` or a
+weekday (08:00), `tomorrow 14:00`, `17:30`, `2027-01-31` or `2027-01-31 09:00`, up to a
+year ahead, and `off` to end the snooze; without a time it is tomorrow at 08:00. The
+dashboard reads it on its own machine's clock and time zone, whichever machine the agent
+runs on. An agent can only name its own conversation: on a worker its sandbox's broker
+does, here the command does. Snoozes are kept, one per conversation, in the `snoozes` table of
+`pr-workspaces.sqlite`.
+
+The skill ships in this repository's [`skills/`](skills/snooze/SKILL.md), next to the
+command it runs. The live dashboard links every skill there into each Claude account, Codex
+and agy when it starts, and `babysit-bwrap` does on a worker before each launch. A skill of
+your own with the same name is left alone. Agents already running on a worker when it is
+updated have to be quit and resumed before they can snooze.
 
 ### Launches waiting for room
 

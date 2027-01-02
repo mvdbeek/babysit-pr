@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Watch registration, handoff and sub-tasks for one sandbox: only its own worktrees and
+"""Watch registration, handoff, sub-tasks and snoozes for one sandbox: only its own worktrees and
 sessions.
 
     worker_broker.py [--cwd=DIR] [--granted=FEATURES] [--credentials=RUN] LISTEN AGENT CONFIG_DIR [WORKTREE...]
@@ -32,6 +32,9 @@ A follow-up (``action: follow-up``) carries a child task's ``target`` handle and
 ``text`` with the same ``sessions`` as a launch. The broker supplies the same parent
 identity; the controller checks that the recorded child belongs to it before
 messaging its live agent. No pane, worker or session to message comes from the sandbox.
+
+A snooze (``action: snooze``) carries ``when`` and ``note`` with the same ``sessions``;
+the broker supplies the same identity, so an agent snoozes only its own conversation.
 
 "Its own sessions" means every session in that configuration directory, which other
 launches of the same Claude account or Codex home share and can write: an agent can
@@ -160,13 +163,17 @@ def check(request, agent, config_dir, worktrees, launch=None):
     """The action and request to forward, or ValueError: this launch's own session and
     checkout. ``launch`` is this launch's ``cwd`` and ``docker`` grant."""
     action = request.pop("action", "register") if isinstance(request, dict) else None
-    if action in {"launch", "follow-up"}:
+    if action in worker_api.LAUNCH_ACTIONS:
         sessions = request.get("sessions")
         fields = request.get("launch")
         if action == "follow-up":
             if set(request) != {"target", "text", "sessions"}:
                 raise ValueError("Expected exactly the follow-up fields")
             fields = {"target": request["target"], "text": request["text"]}
+        elif action == "snooze":
+            if set(request) != {"when", "note", "sessions"}:
+                raise ValueError("Expected exactly the snooze fields")
+            fields = {"when": request["when"], "note": request["note"]}
         elif (
             set(request) != {"launch", "sessions"}
             or not isinstance(fields, dict)
@@ -174,14 +181,14 @@ def check(request, agent, config_dir, worktrees, launch=None):
         ):
             raise ValueError("Expected exactly the launch fields")
         if not launch or not launch.get("cwd"):
-            raise ValueError("This sandbox's launch cannot start tasks")
+            raise ValueError("This sandbox's launch cannot start tasks or snooze")
         if not isinstance(sessions, dict):
             raise ValueError("Invalid sessions")
         asked = own_agy(launch["cwd"], sessions.get(agent), agent)
         try:
             session = str(uuid.UUID(asked))
         except (TypeError, ValueError, AttributeError) as exc:
-            raise ValueError(f"Start tasks from this sandbox's own {agent} conversation") from exc
+            raise ValueError(f"Ask from this sandbox's own {agent} conversation") from exc
         return action, {
             **({"launch": fields} if action == "launch" else fields),
             "parent": {
@@ -254,7 +261,7 @@ def answer(client, agent, config_dir, worktrees, launch=None):
             # Sent, but unanswered: a launch may have started or a message been delivered.
             result = {
                 "error": str(exc),
-                **({"uncertain": True} if action in {"launch", "follow-up"} else {}),
+                **({"uncertain": True} if action in worker_api.LAUNCH_ACTIONS else {}),
             }
         except (ValueError, OSError) as exc:
             result = {"error": str(exc)}

@@ -969,7 +969,8 @@ The wrapper also shows the deployed babysit-pr read-only inside on a worker, so 
 skill and `pr_supervisor.py` are at `<babysit_root>` for sandboxed agents. The skill sync
 never copies babysit-pr itself, so before each launch the wrapper links `<babysit_root>` as
 `skills/babysit-pr` in the launch's Claude or Codex configuration, which makes
-`/babysit-pr` and `$babysit-pr` resolve there. `handoff` on
+`/babysit-pr` and `$babysit-pr` resolve there. The skills it ships in `skills/` are linked
+beside it, for agy too (`config/skills`). `handoff` on
 a worker goes the same way (`action: handoff` in a broker request; registrations carry
 no `action`, as brokers started before handoff expect; at most one of each action every
 20 s per launch): it sends the watch ID, pane and timeout with both conversations it
@@ -1056,6 +1057,18 @@ lost worker's token with `worker-token ID --revoke`. Record every worker's
 shares the network), can use the rest of the dashboard through the tailnet, from
 launching and typing into agents to saving and running cron jobs unsandboxed on the
 controller, and read every transcript and diff.
+
+### Snoozes from a sandbox
+
+`wt snooze` (README, Snoozed conversations) goes the same way: `action: snooze` in a broker
+request, with `when`, `note` and the conversations it may run in, to the controller's
+`/api/worker/snooze`. The broker adds the `parent` it sends with a launch, so an agent
+snoozes only its own conversation, and the controller looks that session up in the
+worker's herdr for its workspace and checkout. Outside a worker's sandbox it is `POST
+/api/snooze` on this machine's dashboard, with the `parent` the command claims. `POST
+/api/snooze-change` (`{"id", "action": "until" | "end", "until"}`) is the Scheduled tab's.
+While any snooze lasts, each feed also reads the Agents tab's roster, which lists every
+enabled machine's agents in the background.
 
 ### Sub-tasks from a sandbox
 

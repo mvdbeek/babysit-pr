@@ -44,6 +44,8 @@ import mcp_apps
 import placement
 import poll_delta
 import service_control
+import shipped_skills
+import snoozes
 import sweep_settings
 import transcript_questions
 import voice_assistant
@@ -252,6 +254,8 @@ ACTIONS = frozenset(
         "notification-silence",
         "notification-focus",
         "attention-triage",
+        "snooze",
+        "snooze-change",
         "tags",
         "extension-pair",
         "effort-default",
@@ -703,7 +707,10 @@ def polled_answer(server, path, ended=None, fresh=False):
     if path == "/api/scheduled-tasks":
         # Cheap: reads only the workspace database, so any tab may poll it.
         if server.workspaces:
-            return server.workspaces.scheduled_tasks()
+            return {
+                **server.workspaces.scheduled_tasks(),
+                "snoozed": server.snoozes.listing(),
+            }
         return {"enabled": False, "tasks": []}
     if path == "/api/machines":
         if not server.workspaces:
@@ -871,6 +878,7 @@ class DashboardServer(ThreadingHTTPServer):
         self.actions = event_stream.Actions()
         self.feed = event_stream.Feed(functools.partial(polled_answer, self, fresh=True))
         self.triage = attention.Triage(home)
+        self.snoozes = snoozes.Snoozes(home)
         self.attention = attention.Cached(self.attention_feed)
         self.overview = overview
         self.issues = issues
@@ -930,7 +938,27 @@ class DashboardServer(ThreadingHTTPServer):
                 (lambda: {"machines": self.workspaces.loads.disks()}) if self.workspaces else None
             ),
             triage=self.triage,
+            snoozes=self.snoozes,
+            agents=self.roster.snapshot,
         )
+
+    def snooze(self, when, note, asking):
+        """Snooze the conversation ``asking`` (``worker_api``'s parent fields), or end its
+        snooze when told ``off``; what its agent is to say of it."""
+        if when.strip().lower() in snoozes.OFF:
+            return {"ended": self.snoozes.remove(snoozes.identity(asking))}
+        snoozes.resolve(when)  # A time it cannot read is refused before herdr is asked.
+        machine = machines.resolve(self.home, asking["machine"]) if asking["machine"] else None
+        where = agent_roster.find(machine, asking)
+        record = self.snoozes.add(when, note, asking, where)
+        if where and self.workspaces:
+            # Its transcript stays within reach once the workspace closes.
+            with contextlib.suppress(OSError, ValueError, sqlite3.Error):
+                _, workspace = machines.split(where["workspace"])
+                self.workspaces.note_viewed(workspace, where["checkout"], machine)
+        # Built now, so the questions open already do not end it, and the card goes at once.
+        self.attention.get(fresh=True)
+        return {"until": record["until"], "said": snoozes.spell(record["until"])}
 
     def workspace_checkout(self, workspace_id):
         if not self.workspaces:
@@ -1469,6 +1497,7 @@ class Handler(BaseHTTPRequestHandler):
                         "workspace-keys",
                         "workspace-shell",
                         "settings",
+                        "snooze",
                         "tags",
                         "sentry-action",
                         "cron-action",
@@ -1564,6 +1593,19 @@ class Handler(BaseHTTPRequestHandler):
                 value = self.server.triage.set(request, self.server.attention.get())
                 self.send_json(200, {**value, "feed": self.server.attention.get(fresh=True)})
                 return
+            if action == "snooze":
+                # From `wt snooze` on this machine: its conversation is what it claims.
+                if set(request) != {"when", "note", "parent"}:
+                    raise ValueError("Expected exactly the snooze fields")
+                asking = worker_api.local_parent(request["parent"])
+                when, note = worker_api.snooze_words(request)
+                self.send_json(200, self.server.snooze(when, note, asking))
+                return
+            if action == "snooze-change":
+                self.server.snoozes.change(request)
+                feed = self.server.attention.get(fresh=True)
+                self.send_json(200, {"snoozes": self.server.snoozes.listing(), "feed": feed})
+                return
             if action.startswith("push-"):
                 if not self.server.push:
                     raise ValueError("Web Push is not enabled")
@@ -1631,16 +1673,16 @@ class Handler(BaseHTTPRequestHandler):
 
                     prepare = copy_files
                 try:
-                    self.send_json(
-                        200,
-                        agent_messages.send(
-                            request,
-                            self.server.home,
-                            checkout=checkout,
-                            machine=machine,
-                            prepare=prepare,
-                        ),
+                    asked_at = time.time()
+                    result = agent_messages.send(
+                        request,
+                        self.server.home,
+                        checkout=checkout,
+                        machine=machine,
+                        prepare=prepare,
                     )
+                    self.unsnooze(request, machine, asked_at)
+                    self.send_json(200, result)
                 except agent_messages.Refused as exc:
                     # The composer acts on the code: it offers to cancel the owning watch.
                     self.send_json(400, {"error": str(exc), **exc.details})
@@ -1703,13 +1745,19 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if action == "workspace-answer":
                 try:
-                    self.send_json(200, agent_messages.answer(request, self.server.home, machine))
+                    asked_at = time.time()
+                    result = agent_messages.answer(request, self.server.home, machine)
+                    self.unsnooze(request, machine, asked_at)
+                    self.send_json(200, result)
                 except (OSError, subprocess.SubprocessError) as exc:
                     self.send_json(503, {"error": f"Check the question in Collie: {exc}"})
                 return
             if action == "workspace-choose":
                 try:
-                    self.send_json(200, agent_messages.choose(request, machine))
+                    asked_at = time.time()
+                    result = agent_messages.choose(request, machine)
+                    self.unsnooze(request, machine, asked_at)
+                    self.send_json(200, result)
                 except (OSError, subprocess.SubprocessError) as exc:
                     self.send_json(503, {"error": f"Check the dialog in Collie: {exc}"})
                 return
@@ -2089,6 +2137,7 @@ class Handler(BaseHTTPRequestHandler):
                 request,
                 launch=self.worker_launch,
                 follow_up=self.worker_follow_up,
+                snooze=self.server.snooze,
             )
             if action == "launch":
                 # Recorded: from here nothing is a refusal, which would invite a retry.
@@ -2100,6 +2149,19 @@ class Handler(BaseHTTPRequestHandler):
             self.fail(400, str(exc))
         except (OSError, sqlite3.Error, subprocess.SubprocessError) as exc:
             self.fail(503, f"Cannot answer the worker: {exc}")
+
+    def unsnooze(self, request, machine, before):
+        """Writing to a conversation ends its snooze; reopening one without a word does not.
+        The message was delivered, so nothing here may fail its answer."""
+        if "text" in request and not (request["text"] or "").strip():
+            return
+        with contextlib.suppress(OSError, ValueError, sqlite3.Error):
+            self.server.snoozes.messaged(
+                before,
+                session=request.get("resume") or request.get("session"),
+                workspace=snoozes.qualified(machine, request.get("workspace")),
+                pane=request.get("pane"),
+            )
 
     def worker_launch(self, launch, parent):
         """A sub-task a worker's sandbox asked for, as soon as it is recorded: the worker's
@@ -2863,6 +2925,13 @@ def serve(
         workspaces.start()
         archiver.start()
         workspace_overview.start()
+        if home.resolve() == (Path.home() / ".local/state/babysit-pr").resolve():
+            # Only the live dashboard: one on another state home may run from any checkout.
+            linked, failed = shipped_skills.link()
+            for path in linked:
+                print(f"Linked the {path.name} skill at {path}", flush=True)
+            for problem in failed:
+                print(f"Warning: cannot link a skill: {problem}", file=sys.stderr, flush=True)
         # Not waited for: a dashboard that cannot reach npm still has to start.
         threading.Thread(target=build_assets, daemon=True).start()
         url = f"http://127.0.0.1:{server.server_port}"

@@ -4944,31 +4944,164 @@ function launchedCard(watch) {
   card.append(open);
   return card;
 }
+// A conversation snoozed from its transcript (the `snooze` skill). One that ended stays
+// until it is dismissed, as its card on Needs you does.
+function snoozedCard(snooze) {
+  const card = el("li", undefined, "scheduled-task");
+  card.dataset.status = snooze.active ? "snoozed" : "ended";
+  card.dataset.id = snooze.id;
+  const head = el("div", undefined, "scheduled-when");
+  head.append(el("strong", scheduleTime(snooze.until)));
+  if (snooze.active) {
+    const countdown = el("span", until(snooze.until), "pr-sync");
+    countdown.dataset.until = snooze.until;
+    head.append(countdown, el("span", "Snoozed", "badge blue"));
+  } else {
+    const early = snooze.ended === "agent" || snooze.ended === "question";
+    head.append(el("span", early ? "Ended early: needs your answer" : "Ended", "badge amber"));
+  }
+  const subject = el("div", undefined, "scheduled-subject");
+  subject.append(el("span", snooze.name));
+  card.append(head, subject);
+  if (snooze.note) card.append(el("p", snooze.note, "snooze-note"));
+  card.append(
+    el(
+      "small",
+      [agentName(snooze.agent), snooze.repo, snooze.machine && `On ${machineName(snooze.machine)}`]
+        .filter(Boolean)
+        .join(" · "),
+      "scheduled-settings",
+    ),
+  );
+  if (snooze.workspace) {
+    const open = el("div", undefined, "scheduled-open");
+    if (snooze.workspace_url) open.append(link("Open in Collie", snooze.workspace_url));
+    open.append(...viewerButtons({ workspace_id: snooze.workspace, name: snooze.name }));
+    card.append(open);
+  }
+  const busy = scheduledCancelling.has(snooze.id);
+  const actions = el("div", undefined, "snooze-actions");
+  if (snoozeEdits.has(snooze.id)) {
+    const form = el("form", undefined, "snooze-edit");
+    const input = el("input");
+    input.type = "datetime-local";
+    input.step = 60;
+    input.required = true;
+    input.value = snoozeEdits.get(snooze.id);
+    input.min = localDateTime(new Date());
+    input.setAttribute("aria-label", `Snooze ${snooze.name} until`);
+    input.oninput = () => {
+      input.setCustomValidity("");
+      snoozeEdits.set(snooze.id, input.value);
+    };
+    const save = el("button", "Save");
+    save.disabled = busy;
+    const keep = el("button", "Keep as it is");
+    keep.type = "button";
+    keep.onclick = () => {
+      snoozeEdits.delete(snooze.id);
+      renderScheduled();
+    };
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      const chosen = new Date(input.value).getTime() / 1000;
+      if (!(chosen > Date.now() / 1000)) {
+        input.setCustomValidity("Choose a time in the future");
+        input.reportValidity();
+        return;
+      }
+      void changeSnooze(snooze, { action: "until", until: chosen });
+    };
+    form.append(input, save, keep);
+    actions.append(form);
+  } else {
+    const change = el("button", snooze.active ? "Change time" : "Snooze again");
+    change.type = "button";
+    change.disabled = busy;
+    change.onclick = () => {
+      // The same hour tomorrow is a start for one that ended; its own time otherwise.
+      const from = snooze.active ? snooze.until * 1000 : Date.now() + 86400000;
+      snoozeEdits.set(snooze.id, localDateTime(new Date(from)));
+      renderScheduled();
+      $("snoozed-list")
+        .querySelector(`[data-id="${CSS.escape(snooze.id)}"] input`)
+        ?.focus();
+    };
+    actions.append(change);
+  }
+  const end = el("button", snooze.active ? "Wake now" : "Dismiss");
+  end.type = "button";
+  end.disabled = busy;
+  end.title = snooze.active
+    ? "End the snooze: Needs you lists the conversation again when something there needs you"
+    : "Take its reminder off Needs you";
+  end.onclick = () => void changeSnooze(snooze, { action: "end" });
+  actions.append(end);
+  card.append(actions);
+  return card;
+}
+async function changeSnooze(snooze, change) {
+  if (scheduledCancelling.has(snooze.id)) return;
+  scheduledCancelling.add(snooze.id);
+  $("scheduled-error").textContent = "";
+  renderScheduled();
+  try {
+    const response = await fetch("/api/snooze-change", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Babysit-Action": "snooze-change" },
+      body: JSON.stringify({ id: snooze.id, ...change }),
+    });
+    const value = await response.json();
+    if (!response.ok) throw Error(value.error || `HTTP ${response.status}`);
+    scheduledData.snoozed = value.snoozes;
+    snoozeEdits.delete(snooze.id);
+    void window.dashboardAttention?.refresh(true);
+    void refreshScheduled();
+  } catch (error) {
+    // Not read again here: that would clear the reason before it is seen.
+    $("scheduled-error").textContent = `Could not change the snooze: ${error.message}`;
+  } finally {
+    scheduledCancelling.delete(snooze.id);
+    renderScheduled();
+  }
+}
 // Polls rebuild the cards only when the tasks change, so an opened task text stays open
 // and focus stays put; the countdowns are kept current in place.
 let scheduledKey = null;
 const scheduledOpen = new Set();
+// The time being chosen for a snooze, by its ID, kept across polls.
+const snoozeEdits = new Map();
 function renderScheduled() {
   const tasks = scheduledData?.tasks ?? [];
   const pending = tasks.filter((task) => task.status === "scheduled");
   const history = tasks.filter((task) => task.status !== "scheduled");
   const waiting = scheduledData?.waiting ?? [];
+  const snoozed = scheduledData?.snoozed ?? [];
+  const count = pending.length + waiting.length + snoozed.filter((snooze) => snooze.active).length;
   $("scheduled-tab").hidden = !scheduledData?.enabled;
-  $("scheduled-tab-count").hidden = !(pending.length + waiting.length);
-  $("scheduled-tab-count").textContent = pending.length + waiting.length;
-  $("scheduled-count").textContent = pending.length + waiting.length;
+  $("scheduled-tab-count").hidden = !count;
+  $("scheduled-tab-count").textContent = count;
+  $("scheduled-count").textContent = count;
   $("scheduled-status").textContent = !scheduledData
     ? "Loading scheduled tasks…"
     : "Tasks start at their time while the dashboard is running. A task due while it was stopped starts when it returns, up to a day late.";
   const launched = scheduledData?.launched ?? [];
-  const key = JSON.stringify([tasks, launched, waiting, [...scheduledCancelling]]);
+  const key = JSON.stringify([
+    tasks,
+    launched,
+    waiting,
+    snoozed,
+    [...snoozeEdits.keys()],
+    [...scheduledCancelling],
+  ]);
   if (key !== scheduledKey) {
     scheduledKey = key;
     // Give focus back to the same control of the same task.
     const active = document.activeElement;
     const card = active?.closest("#scheduled-panel li[data-id]");
-    const controls = (node) => [...node.querySelectorAll("a, button, summary")];
+    const controls = (node) => [...node.querySelectorAll("a, button, summary, input")];
     const position = card ? controls(card).indexOf(active) : -1;
+    $("snoozed-list").replaceChildren(...snoozed.map(snoozedCard));
     $("scheduled-pending").replaceChildren(...pending.map(scheduledCard));
     $("scheduled-history").replaceChildren(...history.map(scheduledCard));
     $("waiting-list").replaceChildren(...waiting.map(waitingCard));
@@ -4980,9 +5113,10 @@ function renderScheduled() {
       );
     if (rebuilt) controls(rebuilt)[position]?.focus({ preventScroll: true });
   }
-  for (const node of $("scheduled-pending").querySelectorAll("[data-until]"))
+  for (const node of $("scheduled-panel").querySelectorAll("[data-until]"))
     setText(node, until(Number(node.dataset.until)));
   $("scheduled-empty").hidden = !scheduledData || pending.length + waiting.length > 0;
+  $("snoozed-heading").hidden = !snoozed.length;
   $("scheduled-history-heading").hidden = !history.length;
   $("waiting-heading").hidden = !waiting.length;
   $("launched-heading").hidden = !launched.length;

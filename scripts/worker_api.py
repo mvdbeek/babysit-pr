@@ -18,6 +18,9 @@ babysit-bwrap replaces and who reach the controller only through their launch's 
 
 ``follow-up`` messages a live child launch, after checking the recorded parent
 against the broker's identity. The target machine and agent come from that record.
+
+``snooze`` hides the asking conversation on the Needs you feed until a time
+(``snoozes``): the broker names it, so an agent snoozes only its own.
 """
 
 import hashlib
@@ -44,7 +47,9 @@ MAX_BODY = 65536
 MAX_ANSWER = 65536
 # Reading the worker's checkout and session, and GitHub, can take a while over ssh.
 FORWARD_TIMEOUT = 300
-ACTIONS = {"register", "handoff", "launch", "follow-up"}
+ACTIONS = {"register", "handoff", "launch", "follow-up", "snooze"}
+# Actions of a launch itself, which its broker's ``parent`` identifies.
+LAUNCH_ACTIONS = {"launch", "follow-up", "snooze"}
 # Set by babysit-bwrap inside a worker's sandbox: its registration broker's socket.
 SOCKET_ENV = "BABYSIT_REGISTER_SOCKET"
 UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
@@ -373,7 +378,21 @@ def follow_up_args(machine, request):
     return target, text, parent
 
 
-def handle(home, machine, action, request, launch=None, follow_up=None):
+def snooze_args(machine, request):
+    """When and why to snooze the conversation the broker says is asking."""
+    if not isinstance(request, dict) or set(request) != {"when", "note", "parent"}:
+        raise ValueError("Expected exactly the snooze fields")
+    _, parent = launch_args(machine, {"launch": None, "parent": request["parent"]})
+    return *snooze_words(request), parent
+
+
+def snooze_words(request):
+    """The time and note as typed; ``snoozes`` reads them."""
+    when, note = request["when"], request["note"]
+    return (_text(when, "time", 100) if when else ""), (_text(note, "note", 2000) if note else "")
+
+
+def handle(home, machine, action, request, launch=None, follow_up=None, snooze=None):
     """Answer one worker request for ``machine``, the one its token names.
 
     Limits apply per machine and worktree (a launch's: its parent's directory), so one
@@ -384,7 +403,7 @@ def handle(home, machine, action, request, launch=None, follow_up=None):
 
     cwd = request.get("cwd") if isinstance(request, dict) else None
     if (
-        action in {"launch", "follow-up"}
+        action in LAUNCH_ACTIONS
         and isinstance(request, dict)
         and isinstance(request.get("parent"), dict)
     ):
@@ -407,6 +426,10 @@ def handle(home, machine, action, request, launch=None, follow_up=None):
                 if follow_up is None:
                     raise ValueError("This dashboard does not message sub-tasks")
                 return follow_up(*follow_up_args(machine, request))
+            if action == "snooze":
+                if snooze is None:
+                    raise ValueError("This dashboard does not snooze conversations")
+                return snooze(*snooze_args(machine, request))
             if action == "launch":
                 if launch is None:
                     raise ValueError("This dashboard does not start tasks")
@@ -551,8 +574,9 @@ def post(action, payload, timeout=FORWARD_TIMEOUT):
             detail = str(json.loads(exc.read(MAX_ANSWER))["error"])
         except (OSError, ValueError, KeyError, TypeError):
             detail = f"HTTP {exc.code}"
-        if action in {"launch", "follow-up"} and exc.code >= 500:
-            # A proxy's 502 or dashboard's 503 may follow a recorded launch or sent message.
+        if action in LAUNCH_ACTIONS and exc.code >= 500:
+            # A proxy's 502 or dashboard's 503 may follow a recorded launch or snooze, or a
+            # sent message.
             raise RuntimeError(f"The controller failed: {detail[:1000]}") from exc
         raise ValueError(f"The controller refused: {detail[:1000]}") from exc
     except (urllib.error.URLError, OSError, ValueError) as exc:
