@@ -139,6 +139,7 @@ def test_agents_are_listed_by_last_activity_with_a_badge_and_filters(
     expect(page.locator("#agents-tab-count")).to_have_text("3")
     expect(page.locator("#agents-tab-count")).to_have_class("count attention-count")
     expect(page.locator("#agents-tab-needs")).to_have_text("1 waiting for you")
+    page.get_by_role("button", name="Filters", exact=True).click()
     choose_option(page.get_by_role("combobox", name="Filter agents by state"), "blocked")
     expect(rows(page)).to_have_count(1)
     choose_option(page.get_by_role("combobox", name="Filter agents by state"), "")
@@ -155,6 +156,54 @@ def test_agents_are_listed_by_last_activity_with_a_badge_and_filters(
     expect(page.locator("#agents-list")).to_have_text("No agent matches these filters.")
 
 
+@pytest.mark.parametrize("width", [320, 390, 1150, 1440])
+def test_the_filters_are_folded_beside_the_heading_until_wanted(
+    page, dashboard_site, agents_routes, width
+):
+    url, _ = dashboard_site
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(url + "/#agents")
+    expect(rows(page)).to_have_count(3)
+    toggle = page.locator("#agents-filters-toggle")
+    search = page.locator("#agents-search")
+    chips = page.get_by_role("group", name="Active agent filters")
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    expect(search).to_be_hidden()
+    expect(chips).to_be_hidden()
+    # Folded, they cost no line of their own: the list starts right under the heading.
+    heading = page.locator("#agents-panel h2").bounding_box()
+    button = toggle.bounding_box()
+    assert button["x"] >= heading["x"] + heading["width"]
+    assert button["y"] < heading["y"] + heading["height"]
+    assert rows(page).first.bounding_box()["y"] - bottom(toggle) <= 24
+    page.screenshot(path=f"reports/layout-agent-filters-folded-{width}.png")
+    # The search key unfolds them and starts the search.
+    page.keyboard.press("/")
+    expect(search).to_be_focused()
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+    page.keyboard.type("work")
+    choose_option(page.locator("#agents-state"), "blocked")
+    expect(rows(page)).to_have_count(1)
+    expect(chips).to_be_hidden()
+    # Folded again, the list is still filtered: it says by what, and offers the way out.
+    toggle.click()
+    expect(search).to_be_hidden()
+    expect(rows(page)).to_have_count(1)
+    expect(toggle).to_have_text("Filters · 2")
+    expect(chips.get_by_role("button")).to_have_text(["work ×", "Waiting for you ×"])
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.screenshot(path=f"reports/layout-agent-filters-active-{width}.png")
+    chips.get_by_role("button", name="Remove State filter: Waiting for you").click()
+    expect(rows(page)).to_have_count(3)
+    expect(toggle).to_be_focused()
+    chips.get_by_role("button", name="Remove Search filter: work").click()
+    expect(chips).to_be_hidden()
+    expect(toggle).to_have_text("Filters")
+    toggle.click()
+    expect(search).to_have_value("")
+    expect(page.locator("#agents-state")).to_have_value("")
+
+
 @pytest.mark.parametrize("width", [390, 768, 950, 1100, 1280, 1440])
 def test_each_filter_keeps_its_name_beside_it_and_stays_inside_the_panel(
     page, dashboard_site, agents_routes, width
@@ -163,6 +212,7 @@ def test_each_filter_keeps_its_name_beside_it_and_stays_inside_the_panel(
     page.set_viewport_size({"width": width, "height": 900})
     page.goto(url + "/#agents")
     expect(rows(page)).to_have_count(3)
+    page.locator("#agents-filters-toggle").click()
 
     def middle(locator):
         box = locator.bounding_box()

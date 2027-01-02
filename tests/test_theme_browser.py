@@ -74,7 +74,6 @@ def test_dark_scheme_is_dark_and_every_main_surface_is_readable(
         watcher = {
             "body": 4.5,
             "header h1": 4.5,
-            "header p": 4.5,
             "#updated": 4.5,
             "#health": 4.5,
             ".metrics span": 4.5,

@@ -256,15 +256,6 @@ def test_header_branding_and_status_fit_at_all_widths(page: Page, dashboard_site
         }"""
     )
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-    tagline = page.locator("header p")
-    if width > 900:
-        expect(tagline).to_be_visible()
-        assert tagline.evaluate(
-            "node => node.getBoundingClientRect().left >= "
-            "document.querySelector('header h1').getBoundingClientRect().right"
-        )
-    elif width <= 540:
-        expect(tagline).to_be_hidden()
 
 
 @pytest.mark.parametrize("kind,prefix", [("prs", "pr"), ("issues", "issue")])

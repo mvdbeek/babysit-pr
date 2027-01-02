@@ -23,6 +23,13 @@
   let selected = null;
   let renderedKey = null;
   let outside = { above: 0, below: 0 };
+  // Each filter's control, and what its chip says it filters by.
+  const FILTERS = {
+    "agents-search": "Search",
+    "agents-machine": "Machine",
+    "agents-state": "State",
+    "agents-origin": "Started by",
+  };
 
   function node(tag, text, className) {
     const element = document.createElement(tag);
@@ -222,6 +229,36 @@
     const field = select.closest(".searchable-select") || select.closest("label");
     if (field) field.hidden = machines.length < 2;
   }
+  // Folded away, the filters in use still show beside the heading, each with its way out:
+  // a list that leaves agents out always says so.
+  function activeFilters() {
+    const toggle = byId("agents-filters-toggle");
+    const active = Object.keys(FILTERS).filter((id) => byId(id).value.trim());
+    toggle.textContent = active.length ? `Filters · ${active.length}` : "Filters";
+    const chips = byId("agents-active-filters");
+    chips.hidden = !active.length || !byId("agents-filters").hidden;
+    const shown = active.map((id) => {
+      const field = byId(id);
+      return [id, field.selectedOptions?.[0]?.text || field.value.trim()];
+    });
+    const key = JSON.stringify(shown);
+    if (chips.dataset.shown === key) return;
+    chips.dataset.shown = key;
+    chips.replaceChildren(
+      ...shown.map(([id, value]) => {
+        const chip = node("button", `${value} ×`, "filter-chip");
+        chip.type = "button";
+        chip.setAttribute("aria-label", `Remove ${FILTERS[id]} filter: ${value}`);
+        chip.onclick = () => {
+          byId(id).value = "";
+          window.dashboardAgents?.sync(byId(id));
+          render(true);
+          toggle.focus({ preventScroll: true });
+        };
+        return chip;
+      }),
+    );
+  }
   function statusLine() {
     const parts = [];
     for (const machine of snapshot.machines) {
@@ -253,6 +290,7 @@
     if (!snapshot) return;
     badgeTab();
     machineOptions();
+    activeFilters();
     const now = snapshot.now;
     const shown = filtered();
     byId("agents-count").textContent = String(snapshot.agents.length);
@@ -305,8 +343,13 @@
       render(true);
     }
   }
-  for (const id of ["agents-search", "agents-machine", "agents-state", "agents-origin"])
-    byId(id).addEventListener("input", () => render(true));
+  for (const id of Object.keys(FILTERS)) byId(id).addEventListener("input", () => render(true));
+  byId("agents-filters-toggle").onclick = () => {
+    const filters = byId("agents-filters");
+    filters.hidden = !filters.hidden;
+    byId("agents-filters-toggle").setAttribute("aria-expanded", String(!filters.hidden));
+    activeFilters();
+  };
   window.addEventListener("agents-visible", () => void refresh());
   new MutationObserver(placeViewer).observe(byId("agents-panel"), {
     attributes: true,
