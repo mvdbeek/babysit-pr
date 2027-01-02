@@ -284,7 +284,9 @@ terminal title (for agy, which sets none, agy's own title for the conversation, 
 first prompt until it has one),
 the pull request or issue the Workspaces tab linked to that checkout, and **Watch** or
 **Cron** when babysit started it. You can filter by machine, state and who started the
-agent, and search by repository, branch or title. The tab's badge counts the running
+agent, and search by repository, branch or title: **Filters** beside the heading, or
+the search key `/`, unfolds these controls. While they are folded away, each filter in
+use shows beside the heading, where a click removes it. The tab's badge counts the running
 agents and turns red while any of them waits for you. Each machine badge on the
 Workspaces tab opens that machine's agents here.
 

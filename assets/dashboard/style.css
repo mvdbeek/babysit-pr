@@ -200,11 +200,6 @@ header {
   gap: 10px;
   align-items: center;
 }
-.brand-copy {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
 .mark {
   display: block;
   width: 38px;
@@ -218,11 +213,6 @@ h1 {
 }
 p {
   line-height: 1.55;
-}
-header p {
-  margin: 0;
-  color: var(--muted);
-  font-size: 13px;
 }
 .connection {
   display: flex;
@@ -250,12 +240,6 @@ header p {
     justify-content: flex-end;
     gap: 8px 14px;
     margin-left: auto;
-  }
-}
-@media (max-width: 800px) {
-  /* The tagline only stays when it fits on one line beside the tools. */
-  header p {
-    display: none;
   }
 }
 #notifications-toggle {
@@ -1111,10 +1095,7 @@ footer {
   display: none !important;
 }
 @media (max-width: 1100px) {
-  /* Tagline and connection status no longer fit side by side with the tools. */
-  .brand-copy {
-    display: block;
-  }
+  /* The connection status no longer fits on one line beside the tools. */
   .connection {
     align-items: flex-end;
     flex-direction: column;

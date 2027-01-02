@@ -10,6 +10,29 @@
     grid-template-columns: minmax(280px, 360px) minmax(0, 1fr);
   }
 }
+/* The filters stay folded behind a button beside the heading until they are wanted. */
+.agents-heading,
+#agents-active-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+.agents-heading button {
+  padding: 4px 10px;
+  font-size: 13px;
+}
+#agents-filters-toggle[aria-expanded="true"] {
+  color: var(--green);
+  background: var(--green-bg);
+}
+@media (pointer: coarse) {
+  .agents-heading button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
 /* Each filter's name sits beside its control on one line with the search. The Machine
    select is a searchable one, whose wrapper holds the label and would stack it on top. */
 #agents-panel .filters {
@@ -20,9 +43,6 @@
 #agents-panel .filters > input {
   min-width: 160px;
 }
-#agents-panel .toolbar h2 {
-  flex: none;
-}
 @media (min-width: 901px) {
   /* The search gives way before a filter wraps to a second line: a wrapping row moves
      an item down before it shrinks one, so the search starts narrow and grows. */
@@ -32,7 +52,7 @@
     max-width: clamp(225px, 24vw, 360px);
   }
 }
-@media (min-width: 901px) and (max-width: 1200px) {
+@media (min-width: 901px) and (max-width: 1320px) {
   /* The heading and four controls do not fit one line: the filters take their own,
      as on a small screen. */
   #agents-panel .toolbar {
@@ -43,7 +63,10 @@
     width: 100%;
   }
 }
-@media (min-width: 1201px) {
+@media (min-width: 1321px) {
+  .agents-heading:has([aria-expanded="true"]) {
+    flex: none;
+  }
   #agents-panel .filters {
     flex: 1;
     justify-content: flex-end;

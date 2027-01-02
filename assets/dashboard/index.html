@@ -59,10 +59,7 @@
     <header>
       <div class="brand">
         <img class="mark" src="/cat.svg" width="38" height="38" alt="" />
-        <div class="brand-copy">
-          <h1>Babysitter</h1>
-          <p>CI keeps moving. Agents work when needed.</p>
-        </div>
+        <h1>Babysitter</h1>
       </div>
       <div class="header-tools">
         <div class="connection">
@@ -767,8 +764,24 @@
         hidden
       >
         <div class="toolbar">
-          <h2>Running agents <span id="agents-count" class="count">0</span></h2>
-          <div class="filters">
+          <div class="agents-heading">
+            <h2>Running agents <span id="agents-count" class="count">0</span></h2>
+            <button
+              id="agents-filters-toggle"
+              type="button"
+              aria-expanded="false"
+              aria-controls="agents-filters"
+            >
+              Filters
+            </button>
+            <div
+              id="agents-active-filters"
+              role="group"
+              aria-label="Active agent filters"
+              hidden
+            ></div>
+          </div>
+          <div id="agents-filters" class="filters" hidden>
             <input
               id="agents-search"
               type="search"

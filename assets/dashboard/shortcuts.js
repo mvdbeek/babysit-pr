@@ -128,10 +128,16 @@
   function search() {
     const tab = tabs().find((entry) => entry.getAttribute("aria-selected") === "true");
     const panel = tab && byId(tab.getAttribute("aria-controls"));
+    // The button that unfolds the controls a search is folded away with, as on Agents.
+    const unfold = (entry) => {
+      const fold = entry.closest("[hidden]");
+      return fold?.id && panel.querySelector(`[aria-controls="${fold.id}"][aria-expanded="false"]`);
+    };
     const input = [...(panel?.querySelectorAll("input[type=search]") ?? [])].find(
-      (entry) => entry.offsetParent !== null && !entry.disabled,
+      (entry) => !entry.disabled && (entry.offsetParent !== null || unfold(entry)),
     );
     if (!input) return false;
+    if (input.offsetParent === null) unfold(input).click();
     input.focus();
     input.select();
     return true;
