@@ -766,7 +766,8 @@ class Store:
 
     def prune(self, now=None, exists=os.path.exists):
         """Drop the details of files that are gone, and the oldest past the cap, and the
-        searches of files or for checkouts that are gone; at most once per PRUNE_EVERY. Transcripts stay: one whose file is gone is the record."""
+        searches of files or for checkouts that are gone; at most once per PRUNE_EVERY.
+        Transcripts stay: one whose file is gone is the record."""
         now = time.time() if now is None else now
         with self.lock:
             if not self.prune_due(now):
@@ -779,11 +780,18 @@ class Store:
                 for name in ("root", "file")
             }
         stale = [file for file in files if not exists(file)]
-        gone = {name: [(p,) for p in paths if not exists(p)] for name, paths in searched.items()}
+        gone = {
+            name: json.dumps([path for path in paths if not exists(path)])
+            for name, paths in searched.items()
+        }
         with self.write() as db:
             db.executemany("DELETE FROM details WHERE file=?", [(f,) for f in stale])
-            for name, paths in gone.items():
-                db.executemany(f"DELETE FROM scans WHERE {name}=?", paths)
+            # All at once: each statement reads the whole table, with every save waiting.
+            db.execute(
+                "DELETE FROM scans WHERE root IN (SELECT value FROM json_each(?))"
+                " OR file IN (SELECT value FROM json_each(?))",
+                (gone["root"], gone["file"]),
+            )
             db.execute(
                 "DELETE FROM details WHERE rowid IN"
                 " (SELECT rowid FROM details ORDER BY rowid DESC LIMIT -1 OFFSET ?)",
