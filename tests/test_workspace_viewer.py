@@ -603,9 +603,9 @@ def test_subagents_searched_before_a_restart_are_not_searched_again(stores, tmp_
         stream.write(json.dumps(edit) + "\n")
     assert sorted(restarted()) == ["agent-a0", "agent-b0"] and searched == [size]
     assert sorted(restarted()) == ["agent-a0", "agent-b0"] and searched == []
-    # Another file in its place is read from its start.
-    reader.unlink()
-    subagent(elsewhere, PARENT, "b0", look, look, look, look)
+    # Another file in its place is read from its start. Both exist until then: a deleted
+    # file's inode may go to the next one made.
+    os.replace(subagent(elsewhere, PARENT, "c0", look, look, look, look), reader)
     assert restarted() == ["agent-a0"] and searched == [0]
     # Nor is what another version of the search found taken for this one's.
     monkeypatch.setattr(wv.remote_probe, "SCAN_VERSION", 99)
